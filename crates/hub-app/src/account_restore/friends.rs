@@ -12,9 +12,11 @@
 //!   alone and only while one is due ([`GrantIssuer::due`]); a password-sealed root is never
 //!   opened there (the password entry signs them), and nothing opens the root in the
 //!   background. The store records the locator key
-//!   each contact was sent, so a grant goes once per friendship and again only after the contact
-//!   is forgotten and accepted anew. A grant this account holds goes once its owner is no longer
-//!   an accepted, unblocked contact ([`prune_held_grants`]).
+//!   each contact was sent, so a grant goes once per friendship and seal generation: again
+//!   after the contact is forgotten and accepted anew, and after this device moved to another
+//!   generation, by a revocation here or by following a sibling ([`super::parked_record`]).
+//!   A grant this account holds goes once its owner is no longer an accepted, unblocked contact
+//!   ([`prune_held_grants`]).
 //! - Lookups. A friend's restore locator is looked up only with the grant that friend gave,
 //!   under the key the grant names, which no relay can link to the friend's account, and on:
 //!   a failed delivery to that accepted friend (a failed route, or a direct send its devices did

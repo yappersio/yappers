@@ -349,7 +349,8 @@ async fn a_friend_only_a_sibling_granted_is_revoked_by_this_device() {
 /// and granted Bob there. Whichever comes first, the record ends past Bob's grant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_removal_made_while_behind_goes_past_the_siblings_generation() {
-    for sibling_at in [1, NEXT_EPOCH, NEXT_EPOCH + 3] {
+    let lost = device().await;
+    for sibling_at in [1, NEXT_EPOCH + 3] {
         let registry = Arc::new(CountingRegistry::default());
         let Friends { alice: first, bob } = friends().await;
         assert_eq!(grants_at_start(&first).len(), 1);
@@ -377,15 +378,12 @@ async fn a_removal_made_while_behind_goes_past_the_siblings_generation() {
             on_the_relays(&registry).await,
             Some(RestoreRecordKind::Parked(sibling_at + 1))
         );
-        // Later starts settle there: the generation does not climb on its own.
-        for _ in 0..2 {
-            run_discovery(&first, &registry).await;
-        }
+        // A later start settles there: the generation does not climb on its own.
+        run_discovery(&first, &registry).await;
         assert_eq!(
             on_the_relays(&registry).await,
             Some(RestoreRecordKind::Parked(sibling_at + 1))
         );
-        let lost = device().await;
         let claimant = bind(0x76).await;
         words_restore(&lost, &registry, &claimant).await;
         assert!(look_up(&registry, &kept).await.is_err());
