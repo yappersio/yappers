@@ -23,6 +23,7 @@ import {
   scopedVoiceSelectDevices,
   scopedVoiceSetFlags,
   scopedVoiceSetNoiseSuppression,
+  scopedVoiceSetSystemEcho,
   scopedVoiceSetPushToTalk,
   scopedVoiceSetTransmit,
   scopedVoiceSpeakers,
@@ -259,6 +260,14 @@ export async function setScopedVoiceNoiseSuppression(
   await runScopedVoiceCommand(store, "noiseSuppression", () =>
     scopedVoiceSetNoiseSuppression(enabled),
   );
+}
+
+/** Lets the echo canceller hear the whole system's sound or not; a running call follows at once. */
+export async function setScopedVoiceSystemEcho(
+  store: ScopedVoiceStore,
+  enabled: boolean,
+): Promise<void> {
+  await runScopedVoiceCommand(store, "systemEcho", () => scopedVoiceSetSystemEcho(enabled));
 }
 
 /** Keeps the push-to-talk key and global choice for this session and persists them for this machine. */

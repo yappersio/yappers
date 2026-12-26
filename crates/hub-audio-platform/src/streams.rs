@@ -10,7 +10,7 @@ use std::{
 use super::{callback_ring::CallbackRing, devices::default_microphone};
 
 use cpal::{
-    Device, DeviceId, ErrorKind, SampleFormat, Stream, SupportedStreamConfig,
+    Device, DeviceId, DeviceType, ErrorKind, SampleFormat, Stream, SupportedStreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 
@@ -85,6 +85,8 @@ pub struct DesktopAudioStreams {
     output: Stream,
     capture: Arc<CallbackRing>,
     playback: Arc<CallbackRing>,
+    /// What the output callback played, for the echo canceller's reference.
+    played: Arc<CallbackRing>,
     fault: Arc<AtomicU8>,
     /// What the first fault was, as the backend told it (see [`AudioFailureDetail`]).
     failure: AudioFailureSlot,
@@ -92,6 +94,8 @@ pub struct DesktopAudioStreams {
     output_side: DeviceSide,
     input_side: Option<DeviceSide>,
     selected: SelectedAudioDevices,
+    /// The output is worn on the ears, as the system describes it.
+    worn: bool,
 }
 
 impl DesktopAudioStreams {
@@ -136,6 +140,9 @@ impl DesktopAudioStreams {
             ),
         };
         let output_side = DeviceSide::of(&output_device, AudioDirection::Output, output_chosen);
+        let worn = output_device
+            .description()
+            .is_ok_and(|description| is_worn(description.device_type()));
         let output_id = device_id(&output_device).map_err(|fault| output_side.fail(fault))?;
         let (output_config, output_format) =
             select_stream_config(&output_device, false).map_err(|fault| output_side.fail(fault))?;
@@ -156,6 +163,9 @@ impl DesktopAudioStreams {
         );
         let capture = Arc::new(CallbackRing::new(ring_samples(input_rate)));
         let playback = Arc::new(CallbackRing::new(ring_samples(
+            output_stream_config.sample_rate,
+        )));
+        let played = Arc::new(CallbackRing::new(ring_samples(
             output_stream_config.sample_rate,
         )));
         let fault = Arc::new(AtomicU8::new(NO_FAULT));
@@ -179,6 +189,7 @@ impl DesktopAudioStreams {
             output_format,
             output_stream_config,
             playback.clone(),
+            played.clone(),
             FaultReport {
                 code: fault.clone(),
                 failure: failure.clone(),
@@ -192,6 +203,7 @@ impl DesktopAudioStreams {
             output,
             capture,
             playback,
+            played,
             fault,
             failure,
             output_side,
@@ -206,6 +218,7 @@ impl DesktopAudioStreams {
                 input_sample_format: input_format,
                 output_sample_format: output_format,
             },
+            worn,
         })
     }
 
@@ -263,6 +276,19 @@ impl DesktopAudioStreams {
         self.playback.push(samples)
     }
 
+    /// What the output callback played since the last look, silence included, mono at the
+    /// output's rate, `max_samples` at most.
+    pub fn drain_played(&self, max_samples: usize) -> Vec<f32> {
+        self.played.drain(max_samples)
+    }
+
+    /// Whether the system describes the output as headphones or a headset. Only Windows does; a
+    /// device it does not describe counts as a speaker.
+    #[must_use]
+    pub const fn output_is_worn(&self) -> bool {
+        self.worn
+    }
+
     /// Samples queued for the output callback that it has not played yet.
     #[must_use]
     pub fn playback_queued(&self) -> usize {
@@ -297,6 +323,18 @@ impl DesktopAudioStreams {
             playback_samples_missing: playback.missing,
         }
     }
+}
+
+/// Whether what a device of this kind plays reaches the ears and hardly any microphone.
+const fn is_worn(device: DeviceType) -> bool {
+    matches!(
+        device,
+        DeviceType::Headphones
+            | DeviceType::Headset
+            | DeviceType::Earpiece
+            | DeviceType::Handset
+            | DeviceType::HearingAid
+    )
 }
 
 fn ring_samples(sample_rate_hz: u32) -> usize {
@@ -434,12 +472,14 @@ fn build_input_stream(
 
 /// Builds the output stream in whichever of the two formats `format` names,
 /// filling every played-out frame from the mono `f32` playback ring (see
-/// `callback_ring::CallbackRing::fill_interleaved`).
+/// `callback_ring::CallbackRing::fill_interleaved`) and copying what it
+/// played into `played`, lock- and allocation-free as the fill is.
 fn build_output_stream(
     device: &Device,
     format: AudioSampleFormat,
     stream_config: cpal::StreamConfig,
     playback: Arc<CallbackRing>,
+    played: Arc<CallbackRing>,
     faults: FaultReport,
 ) -> Result<Stream, BackendFault> {
     let channels = usize::from(stream_config.channels);
@@ -454,6 +494,7 @@ fn build_output_stream(
                 } else {
                     samples.fill(0.0_f32);
                 }
+                played.push_interleaved_mono(samples, channels);
             },
             move |error| error_faults.report(&error),
             None,
@@ -466,6 +507,7 @@ fn build_output_stream(
                 } else {
                     samples.fill(0_i16);
                 }
+                played.push_interleaved_mono(samples, channels);
             },
             move |error| error_faults.report(&error),
             None,

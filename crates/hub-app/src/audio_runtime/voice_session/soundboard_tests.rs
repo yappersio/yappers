@@ -281,7 +281,7 @@ fn soundboard_one_plays_and_two_hear_without_touching_the_voice() {
             let outgoing = sender
                 .core
                 .engine
-                .encode_capture(&tone(400), 1_000_000 + tick * 20_000, false)
+                .encode_capture(&tone(400), None, 1_000_000 + tick * 20_000, false)
                 .unwrap();
             frames.extend(outgoing.into_iter().map(|(_, frame)| frame));
             sender.core.playout(None).unwrap();

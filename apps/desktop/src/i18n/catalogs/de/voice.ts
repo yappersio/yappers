@@ -255,6 +255,9 @@ export const voiceMessages = {
   aiNoiseSuppression: "KI-Rauschunterdrückung",
   aiNoiseSuppressionHint:
     "Entfernt Tastatur-, Lüfter- und andere Geräusche auf diesem Gerät.",
+  systemEcho: "Ton anderer Apps entfernen",
+  systemEchoHint:
+    "Hält Musik und Videos auf diesem Mac aus deinem Mikrofon heraus. macOS fragt einmal um Erlaubnis.",
   micTestTitle: "Mikrofontest",
   micTestDescription:
     "Sprich, um dein Mikrofon zu prüfen. Hier wird nichts gesendet.",

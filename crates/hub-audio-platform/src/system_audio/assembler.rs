@@ -10,16 +10,16 @@ const SAMPLE_RATE_HZ: u64 = 48_000;
 /// How far a packet may start from where the last one ended and still
 /// follow on from it.
 const GAP_TOLERANCE_US: u64 = 5_000;
-/// The capture clock's step from one frame to the next.
-const FRAME_US: u64 = 20_000;
 
 /// Cuts what a capture delivers -- packets of any length, each at its
 /// capture time -- into 20 ms frames on the capture's clock. A packet that
 /// does not follow on from the last one, the capture having paused, ends
 /// the frame under way, filled up with silence, and starts the next frame at
 /// its own time. Less than one frame ever waits.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct FrameAssembler {
+    /// Samples in a frame, both channels.
+    frame_samples: usize,
     pending: Vec<i16>,
     /// The capture time of the frame under way.
     start_us: u64,
@@ -27,7 +27,23 @@ pub(crate) struct FrameAssembler {
     next_us: Option<u64>,
 }
 
+impl Default for FrameAssembler {
+    fn default() -> Self {
+        Self::of(STREAM_AUDIO_FRAME_SAMPLES)
+    }
+}
+
 impl FrameAssembler {
+    /// Cuts frames of `frame_samples` samples, both channels counted, instead of 20 ms.
+    pub(crate) const fn of(frame_samples: usize) -> Self {
+        Self {
+            frame_samples,
+            pending: Vec::new(),
+            start_us: 0,
+            next_us: None,
+        }
+    }
+
     /// Where the last packet ended, if one came (the Windows loopback's).
     #[cfg(any(target_os = "windows", test))]
     pub(crate) const fn expected_us(&self) -> Option<u64> {
@@ -57,8 +73,8 @@ impl FrameAssembler {
         self.next_us = Some(at_us.saturating_add(duration_us));
         for chunk in samples.chunks(STREAM_AUDIO_FRAME_SAMPLES) {
             self.pending.extend_from_slice(chunk);
-            while self.pending.len() >= STREAM_AUDIO_FRAME_SAMPLES {
-                let pcm: Vec<i16> = self.pending.drain(..STREAM_AUDIO_FRAME_SAMPLES).collect();
+            while self.pending.len() >= self.frame_samples {
+                let pcm: Vec<i16> = self.pending.drain(..self.frame_samples).collect();
                 if !self.emit(pcm, sink) {
                     return false;
                 }
@@ -73,16 +89,20 @@ impl FrameAssembler {
             return true;
         }
         let mut pcm = std::mem::take(&mut self.pending);
-        pcm.resize(STREAM_AUDIO_FRAME_SAMPLES, 0);
+        pcm.resize(self.frame_samples, 0);
         self.emit(pcm, sink)
     }
 
     fn emit(&mut self, pcm: Vec<i16>, sink: &mut dyn SystemAudioSink) -> bool {
+        let frames = u64::try_from(pcm.len() / STREAM_AUDIO_CHANNELS).unwrap_or(u64::MAX);
         let frame = SystemAudioFrame {
             pcm,
             capture_timestamp_us: self.start_us,
         };
-        self.start_us = self.start_us.saturating_add(FRAME_US);
+        // The capture clock's step from one frame to the next.
+        self.start_us = self
+            .start_us
+            .saturating_add(frames.saturating_mul(1_000_000) / SAMPLE_RATE_HZ);
         sink.frame(frame)
     }
 }

@@ -11,10 +11,10 @@ use std::collections::BTreeMap;
 
 use crate::{
     Adaptation, AdaptationError, CaptureChain, DIRECT_ROBUST_MIN_BITRATE_BPS, DecodedPlayout,
-    EncoderSettings, FLAG_DISCONTINUOUS, FLAG_FEC, FLAG_RED, FRAME_TIMESTAMP_STEP_US,
-    INITIAL_BITRATE_BPS, LiveCodecError, LiveEncoder, MAX_BITRATE_BPS, MIN_BITRATE_BPS,
-    MediaBinding, MediaDatagram, MeterReading, NetEqPlayout, PlayoutProfile, PlayoutPush,
-    PlayoutStats, ReceiverReport, SPACE_MAX_BITRATE_BPS, VoiceProcessingConfig,
+    EchoReference, EchoReport, EncoderSettings, FLAG_DISCONTINUOUS, FLAG_FEC, FLAG_RED,
+    FRAME_TIMESTAMP_STEP_US, INITIAL_BITRATE_BPS, LiveCodecError, LiveEncoder, MAX_BITRATE_BPS,
+    MIN_BITRATE_BPS, MediaBinding, MediaDatagram, MeterReading, NetEqPlayout, PlayoutProfile,
+    PlayoutPush, PlayoutStats, ReceiverReport, SPACE_MAX_BITRATE_BPS, VoiceProcessingConfig,
     VoiceProcessingError, VoiceTuning, level_dbov, live_codec::DTX_PACKET_MAX_BYTES,
 };
 
@@ -335,27 +335,44 @@ impl VoiceSender {
         self.apply_shared_settings()
     }
 
-    /// Queues the playback mix about to reach the speaker as the echo
-    /// canceller's far-end reference for the next capture frames. Anything
-    /// but one 20 ms frame is ignored: a malformed mix is a playback
-    /// problem, not a capture one.
+    /// The playback mix of every tick, silent ones as silence, for capture frames that bring no
+    /// echo reference of their own (see [`CaptureChain::feed_render`]).
     pub fn feed_render(&mut self, playback: &[i16]) {
         self.capture.feed_render(playback);
     }
 
-    /// Processes and encodes one 20 ms capture frame for every link still
-    /// sending. Returns `None` for a frame left to discontinuous
-    /// transmission; the sequence advances either way.
+    /// How the echo canceller did since the last report (see [`CaptureChain::take_echo_report`]).
+    pub fn take_echo_report(&mut self) -> Option<EchoReport> {
+        self.capture.take_echo_report()
+    }
+
+    /// [`Self::encode_with_reference`] against the mix fed so far.
     pub fn encode(
         &mut self,
         pcm: &[i16],
         capture_timestamp_us: u64,
         discontinuous: bool,
     ) -> Result<Option<EncodedVoiceFrame>, VoiceMediaError> {
+        self.encode_with_reference(pcm, None, capture_timestamp_us, discontinuous)
+    }
+
+    /// Processes and encodes one 20 ms capture frame for every link still
+    /// sending, its echo taken off by `reference`, what the speakers played
+    /// meanwhile. Returns `None` for a frame left to discontinuous
+    /// transmission; the sequence advances either way.
+    pub fn encode_with_reference(
+        &mut self,
+        pcm: &[i16],
+        reference: Option<&EchoReference>,
+        capture_timestamp_us: u64,
+        discontinuous: bool,
+    ) -> Result<Option<EncodedVoiceFrame>, VoiceMediaError> {
         if capture_timestamp_us == 0 {
             return Err(VoiceMediaError::CaptureTimestamp);
         }
-        let processed = self.capture.process(pcm, discontinuous)?;
+        let processed = self
+            .capture
+            .process_with_reference(pcm, reference, discontinuous)?;
         self.last_capture_speech = processed.speech;
         self.last_capture = MeterReading {
             level: processed.level,

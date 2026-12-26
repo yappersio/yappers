@@ -30,6 +30,27 @@ mod loopback;
 #[cfg(target_os = "macos")]
 mod tap;
 
+/// What a capture takes, and how it hands it on.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    /// Every app but this one, in 20 ms frames: a share's sound.
+    Others,
+    /// Everything the system plays, this app included, in 10 ms frames as they come: the echo
+    /// canceller's reference.
+    Whole,
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+impl Scope {
+    fn assembler(self) -> assembler::FrameAssembler {
+        match self {
+            Self::Others => assembler::FrameAssembler::default(),
+            Self::Whole => assembler::FrameAssembler::of(hub_audio::STREAM_AUDIO_FRAME_SAMPLES / 2),
+        }
+    }
+}
+
 /// One 20 ms frame of what the system plays: 960 samples a channel at
 /// 48 kHz, left and right interleaved, at its capture time in microseconds,
 /// never zero.
@@ -120,6 +141,29 @@ impl SystemAudioCapture {
         {
             Ok(Self {
                 _running: tap::Capture::start(Box::new(sink))?,
+            })
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            drop(sink);
+            Err(SystemAudioError::Unsupported)
+        }
+    }
+
+    /// As [`Self::start`], but of everything the system plays, this app
+    /// included, in 10 ms frames: the echo canceller's reference, never a
+    /// share's sound, whose viewers would hear themselves.
+    pub(crate) fn start_whole(sink: impl SystemAudioSink) -> Result<Self, SystemAudioError> {
+        #[cfg(target_os = "windows")]
+        {
+            Ok(Self {
+                _running: loopback::Capture::start_whole(Box::new(sink))?,
+            })
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Ok(Self {
+                _running: tap::Capture::start_whole(Box::new(sink))?,
             })
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]

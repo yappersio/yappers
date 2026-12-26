@@ -44,7 +44,7 @@ function voice(channelSpace = SPACE, channelId = VOICE): ScopedVoiceState {
   return { channel: { joinId: "1".repeat(32), video: false, canShare: true, spaceId: channelSpace,
     channelId, muted: false, deafened: false }, mediaActive: false,
     mediaError: null, deviceState: null, pushToTalk: false, transmitHeld: false, inputDeviceId: null, outputDeviceId: null,
-    aiNoiseSuppression: true, inputSensitivity: 50,
+    aiNoiseSuppression: true, inputSensitivity: 50, systemEcho: null,
     call: { forwarded: false, relayingFor: 0, notice: null } };
 }
 function render(overrides: Partial<ScopedSpacesDashboardProps> = {}, locale: "en" | "tr" = "en"): string {

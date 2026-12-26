@@ -1440,3 +1440,70 @@ fn a_muted_person_heard_through_a_forwarder_is_silent() {
         "a locally muted person must not play: {heard}"
     );
 }
+
+/// The call's log says how the echo canceller did, in one line of numbers, and leaves out what the
+/// call never gave.
+#[test]
+fn the_echo_report_is_one_line_of_figures() {
+    #[derive(Clone, Default)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let dispatch = |level| {
+        let writer = writer.clone();
+        tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .with_writer(move || writer.clone())
+                .with_max_level(level)
+                .with_ansi(false)
+                .without_time()
+                .finish(),
+        )
+    };
+    // Two dispatches, so no other test's thread settles this line's interest for good.
+    let _quiet = dispatch(tracing::Level::WARN);
+    tracing::dispatcher::with_default(&dispatch(tracing::Level::INFO), || {
+        log_echo_report(None);
+        log_echo_report(Some(EchoReport {
+            frames: 15_000,
+            reference_percent: 62,
+            system_percent: 98,
+            missing_blocks: 3,
+            dropped_blocks: 1,
+            canceller: Some(hub_audio::EchoStats {
+                return_loss_db: 8.04,
+                enhancement_db: 17.26,
+                delay_ms: 36,
+            }),
+            echo_in_dbfs: Some(-31.0),
+            echo_out_dbfs: Some(-78.5),
+            voice_gain_db: None,
+        }));
+    });
+    let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    for field in [
+        "media: echo report",
+        "reference_percent=62",
+        "system_percent=98",
+        "reference_missing=3",
+        "reference_dropped=1",
+        "erl_db=8.0",
+        "erle_db=17.3",
+        "delay_ms=36",
+        "echo_in_dbfs=-31.0",
+        "echo_out_dbfs=-78.5",
+    ] {
+        assert!(text.contains(field), "{field} in {text}");
+    }
+    assert!(!text.contains("voice_gain_db"), "{text}");
+}

@@ -76,6 +76,8 @@ pub(super) struct MediaHub {
 
 struct HubState {
     tuning: VoiceTuning,
+    /// The person lets the echo canceller hear the whole system's sound.
+    system_echo: bool,
     volumes: BTreeMap<AccountId, PeerVolume>,
     soundboard_master: PeerVolume,
     soundboard_peers: BTreeMap<AccountId, PeerVolume>,
@@ -131,6 +133,7 @@ impl MediaHub {
             path,
             state: Mutex::new(HubState {
                 tuning: tuning.clamped(),
+                system_echo: false,
                 volumes,
                 soundboard_master: PeerVolume::default(),
                 soundboard_peers: BTreeMap::new(),
@@ -152,6 +155,7 @@ impl MediaHub {
             .bound
             .retain(|bound| !bound.is_stopped() && !bound.is_same_media(&media));
         media.set_tuning(state.tuning);
+        media.set_system_echo(state.system_echo);
         media.set_peer_volumes(
             state
                 .volumes
@@ -190,6 +194,21 @@ impl MediaHub {
         state.bound.retain(|bound| !bound.is_stopped());
         for media in &state.bound {
             media.set_tuning(state.tuning);
+        }
+    }
+
+    /// Whether the person lets the echo canceller hear the whole system's sound.
+    pub(super) fn system_echo(&self) -> bool {
+        self.state().system_echo
+    }
+
+    /// Lets every media that runs, and every one bound later, have it or not.
+    pub(super) fn set_system_echo(&self, allowed: bool) {
+        let mut state = self.state();
+        state.system_echo = allowed;
+        state.bound.retain(|bound| !bound.is_stopped());
+        for media in &state.bound {
+            media.set_system_echo(allowed);
         }
     }
 
@@ -413,6 +432,26 @@ mod tests {
         // Bound again, as devices reopen on the same media: nothing doubles.
         hub.bind(handle.settings());
         assert!(hub.live_media().unwrap().is_same_media(&settings));
+    }
+
+    /// The system's sound is off for every call until the person turns it on; a running call and
+    /// one bound later then have it, and lose it with the switch.
+    #[test]
+    fn the_system_sound_reaches_every_media_only_while_it_is_on() {
+        let directory = tempfile::tempdir().unwrap();
+        let hub = MediaHub::open(directory.path(), tuned(0));
+        let (running, _io) = live_audio_media_channel();
+        hub.bind(running.settings());
+        assert!(!hub.system_echo() && !running.settings().system_echo());
+
+        hub.set_system_echo(true);
+        assert!(running.settings().system_echo());
+        let (later, _io) = live_audio_media_channel();
+        hub.bind(later.settings());
+        assert!(later.settings().system_echo());
+
+        hub.set_system_echo(false);
+        assert!(!running.settings().system_echo() && !later.settings().system_echo());
     }
 
     #[test]

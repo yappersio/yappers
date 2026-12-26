@@ -6,7 +6,7 @@ use std::{
     },
 };
 
-use hub_audio::{FRAME_SAMPLES_PER_CHANNEL, ReceiverReport, SoundClip};
+use hub_audio::{EchoReference, FRAME_SAMPLES_PER_CHANNEL, ReceiverReport, SoundClip};
 use hub_core::soundboard::{SoundPackRef, SoundRef};
 use tokio::{
     sync::{Notify, broadcast, mpsc, oneshot},
@@ -31,6 +31,7 @@ pub struct AudioCaptureFrame {
     pcm: Vec<i16>,
     capture_timestamp_us: u64,
     discontinuous: bool,
+    reference: Option<EchoReference>,
 }
 
 impl AudioCaptureFrame {
@@ -45,6 +46,7 @@ impl AudioCaptureFrame {
             pcm,
             capture_timestamp_us,
             discontinuous: false,
+            reference: None,
         })
     }
 
@@ -52,6 +54,18 @@ impl AudioCaptureFrame {
     pub const fn with_discontinuity(mut self) -> Self {
         self.discontinuous = true;
         self
+    }
+
+    /// The frame with what the speakers played meanwhile, for the echo canceller; without it,
+    /// the session's own mix is the reference.
+    #[must_use]
+    pub fn with_echo_reference(mut self, reference: Option<EchoReference>) -> Self {
+        self.reference = reference;
+        self
+    }
+
+    pub(crate) const fn take_echo_reference(&mut self) -> Option<EchoReference> {
+        self.reference.take()
     }
 
     pub(crate) fn into_parts(self) -> (Vec<i16>, u64, bool) {

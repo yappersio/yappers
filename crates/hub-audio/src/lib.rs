@@ -2,6 +2,7 @@
 
 mod adaptation;
 mod chain;
+mod echo;
 mod gate;
 mod live_codec;
 mod media;
@@ -24,7 +25,8 @@ pub use adaptation::{
     RECEIVER_REPORT_MAX_FRAMES, RECEIVER_REPORT_MAX_JITTER_MS, RECEIVER_REPORT_MAX_QUEUE_FRAMES,
     RECEIVER_REPORT_MAX_RTT_MS, ReceiverReport, SPACE_MAX_BITRATE_BPS,
 };
-pub use chain::{CaptureChain, ProcessedCapture};
+pub use chain::{CAPTURE_HOLD_SAMPLES, CaptureChain, ProcessedCapture};
+pub use echo::{EchoReference, EchoReport};
 pub use gate::{
     GATE_ATTACK_SAMPLES, GATE_HOLD_FRAMES, GATE_RELEASE_SAMPLES, VoiceGate, frame_level,
 };
@@ -42,7 +44,7 @@ pub use neteq_playout::{
     PlayoutPush, PlayoutSource, PlayoutStats, RED_PAYLOAD_TYPE, ReceiveInterval, red_payload,
 };
 pub use processing::{
-    AudioChannels, NoiseSuppressionLevel, OpusFrameAssembler, PROCESSING_BLOCK_SAMPLES,
+    AudioChannels, EchoStats, NoiseSuppressionLevel, OpusFrameAssembler, PROCESSING_BLOCK_SAMPLES,
     VoiceProcessingConfig, VoiceProcessingError, VoiceProcessor, pcm16_to_float,
 };
 pub use realtime::AudioThreadPriority;

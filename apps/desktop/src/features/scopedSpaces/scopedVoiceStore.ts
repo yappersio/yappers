@@ -38,7 +38,8 @@ export type ScopedVoiceCommand =
   | "flags"
   | "devices"
   | "pushToTalk"
-  | "noiseSuppression";
+  | "noiseSuppression"
+  | "systemEcho";
 
 export type ScopedVoiceDevicesStatus = "idle" | "loading" | "ready" | "error";
 

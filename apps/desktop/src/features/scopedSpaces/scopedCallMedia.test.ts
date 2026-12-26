@@ -42,7 +42,8 @@ function fixture() {
     muted: false, deafened: false, video: false, canShare: true }, mediaActive: true,
     mediaError: null, deviceState: "ready", pushToTalk: false,
     transmitHeld: false, inputDeviceId: null, outputDeviceId: null, aiNoiseSuppression: true,
-    inputSensitivity: 0, call: { forwarded: false, relayingFor: 0, notice: null } };
+    inputSensitivity: 0,
+    systemEcho: null, call: { forwarded: false, relayingFor: 0, notice: null } };
   store.setState({ voice });
   const start = vi.fn(async (_current: () => boolean, _call: { oneToOne: boolean }) => true),
     stop = vi.fn(async () => undefined);

@@ -90,9 +90,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use crate::voice_audio::{
-    VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError, VoiceAudioFailure,
-    VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault, VoiceTransmitGate,
-    platform_voice_audio,
+    SystemEcho, VoiceAudioBackend, VoiceAudioDevice, VoiceAudioDevices, VoiceAudioError,
+    VoiceAudioFailure, VoiceAudioStreams, VoiceDeviceSelection, VoiceStreamFault,
+    VoiceTransmitGate, platform_voice_audio,
 };
 
 use super::dm_calls::map_dm_call_error;
@@ -140,6 +140,9 @@ struct VoiceSettings {
     push_to_talk: bool,
     ai_noise_suppression: bool,
     input_sensitivity: u8,
+    /// Where the system asks for it (macOS): the echo canceller may hear the whole system's
+    /// sound. Off until the person turns it on.
+    system_echo: bool,
     soundboard: SoundboardSettings,
 }
 
@@ -151,6 +154,7 @@ impl Default for VoiceSettings {
             push_to_talk: false,
             ai_noise_suppression: tuning.ai_noise_suppression,
             input_sensitivity: tuning.gate_sensitivity,
+            system_echo: false,
             soundboard: SoundboardSettings::default(),
         }
     }
@@ -265,6 +269,7 @@ impl DesktopVoice {
         let gate = Arc::new(VoiceTransmitGate::default());
         gate.set_push_to_talk(settings.push_to_talk);
         let media_hub = MediaHub::open(app.store().data_dir(), settings.tuning());
+        media_hub.set_system_echo(settings.system_echo);
         let soundboard = DesktopSoundboard::open(app.store().data_dir(), settings.soundboard);
         let voice = Arc::new(Self {
             app,
@@ -299,6 +304,7 @@ impl DesktopVoice {
         }
         self.gate.set_push_to_talk(settings.push_to_talk);
         self.media_hub.set_tuning(settings.tuning());
+        self.media_hub.set_system_echo(settings.system_echo);
         self.soundboard
             .replace_settings(settings.soundboard.normalised());
         self.apply_soundboard();
@@ -344,6 +350,7 @@ impl DesktopVoice {
             push_to_talk,
             ai_noise_suppression: tuning.ai_noise_suppression,
             input_sensitivity: tuning.gate_sensitivity,
+            system_echo: self.media_hub.system_echo(),
             soundboard: self.soundboard.settings(),
         };
         write_settings(&self.settings_path, &settings)
@@ -605,8 +612,9 @@ struct ScopedVoiceDeviceDto {
 /// that do not open on it), how its devices stand (`ready`, `fallback`,
 /// `no_microphone` or `lost`, `None` without media), push-to-talk and its gate,
 /// the selected devices (`None` for the system default), whether the AI
-/// noise suppression is on and the voice gate's sensitivity (`0..=100`
-/// percent of the level meter's scale).
+/// noise suppression is on, the voice gate's sensitivity (`0..=100`
+/// percent of the level meter's scale) and whether the echo canceller may
+/// hear the whole system's sound, `None` where there is nothing to choose.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedVoiceStateResponse {
@@ -620,6 +628,7 @@ pub struct ScopedVoiceStateResponse {
     output_device_id: Option<String>,
     ai_noise_suppression: bool,
     input_sensitivity: u8,
+    system_echo: Option<bool>,
     call: ScopedVoiceCallDto,
 }
 
@@ -1130,6 +1139,34 @@ impl DesktopState {
         Ok(self.voice_state_response(identity, &media))
     }
 
+    /// Lets the echo canceller hear the whole system's sound, or not, and
+    /// persists it: a running call follows at once. The system asks the
+    /// person when a call first uses it. Refused `scoped_invalid_input`
+    /// where the platform leaves nothing to choose; a setting that could not
+    /// be saved changes nothing.
+    pub async fn scoped_voice_set_system_echo(
+        &self,
+        enabled: bool,
+    ) -> Result<ScopedVoiceStateResponse, DesktopStateError> {
+        if self.voice.backend().system_echo() != SystemEcho::Asked {
+            return Err(scoped_invalid_input());
+        }
+        let identity = self.voice_identity().await?;
+        let media = self.voice.media.lock().await;
+        let hub = &self.voice.media_hub;
+        let previous = hub.system_echo();
+        hub.set_system_echo(enabled);
+        if let Err(error) = self
+            .voice
+            .save(&media.devices, self.voice.gate.push_to_talk())
+        {
+            hub.set_system_echo(previous);
+            return Err(error);
+        }
+        self.voice.changed();
+        Ok(self.voice_state_response(identity, &media))
+    }
+
     /// Sets the voice gate's sensitivity, `0..=100` percent of the level
     /// meter's scale, and persists it (test round 1, T27) when `commit`;
     /// without it the sensitivity only applies, as a slider being dragged
@@ -1398,6 +1435,8 @@ impl DesktopState {
             output_device_id: media.devices.output_device_id.clone(),
             ai_noise_suppression: tuning.ai_noise_suppression,
             input_sensitivity: tuning.gate_sensitivity,
+            system_echo: (self.voice.backend().system_echo() == SystemEcho::Asked)
+                .then(|| self.voice.media_hub.system_echo()),
             call: ScopedVoiceCallDto::of(rooms.voice_call_status()),
         }
     }
@@ -1635,6 +1674,8 @@ mod tests {
         /// Refuses this many more opens with `refuse_next`'s error, then opens.
         refuse_next: Option<(usize, VoiceAudioError)>,
         unplugged: BTreeSet<String>,
+        /// The system asks the person before its sound may be heard, as macOS does.
+        asks_for_system_echo: bool,
         opened: Vec<VoiceDeviceSelection>,
         current: Option<FakeOpened>,
         mics: Vec<Arc<FakeMic>>,
@@ -1695,6 +1736,14 @@ mod tests {
     }
 
     impl VoiceAudioBackend for FakeVoiceAudio {
+        fn system_echo(&self) -> SystemEcho {
+            if self.state.lock().unwrap().asks_for_system_echo {
+                SystemEcho::Asked
+            } else {
+                SystemEcho::Always
+            }
+        }
+
         fn devices(&self) -> Result<VoiceAudioDevices, VoiceAudioError> {
             let state = self.state.lock().unwrap();
             let listed = |id: &str, name: &str, is_default: bool| {
@@ -2782,6 +2831,59 @@ mod tests {
                 gate_sensitivity: 40,
             }
         );
+    }
+
+    /// The system's sound for the echo canceller: a switch only where the system asks for it, off
+    /// until the person turns it on, kept across restarts and followed by a running call.
+    #[tokio::test]
+    async fn the_system_sound_is_off_until_turned_on_and_offered_only_where_it_is_asked_for() {
+        let (directory, state, audio) = voice_state().await;
+        let (space_id, lounge, ..) = voice_space(&state).await;
+        let path = directory.path().join(VOICE_SETTINGS_FILE);
+        let none = json(state.scoped_voice_state().await.unwrap());
+        assert_eq!(none["systemEcho"], serde_json::Value::Null);
+        assert!(matches!(
+            state.scoped_voice_set_system_echo(true).await,
+            Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput))
+        ));
+
+        audio.state.lock().unwrap().asks_for_system_echo = true;
+        let idle = json(state.scoped_voice_state().await.unwrap());
+        assert_eq!(idle["systemEcho"], false, "never by surprise");
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
+        let settings = audio.media().settings();
+        assert!(!settings.system_echo());
+
+        let on = json(state.scoped_voice_set_system_echo(true).await.unwrap());
+        assert_eq!(on["systemEcho"], true);
+        assert!(settings.system_echo(), "the running call follows");
+        assert!(read_settings(&path).system_echo);
+        state
+            .scoped_voice_set_noise_suppression(true)
+            .await
+            .unwrap();
+        assert!(read_settings(&path).system_echo, "another setting keeps it");
+        state.scoped_voice_set_system_echo(false).await.unwrap();
+        assert!(!settings.system_echo());
+        assert!(!read_settings(&path).system_echo);
+    }
+
+    /// A settings file of 0.0.4 knows nothing of the switch, and one of today still reads there:
+    /// its other fields are as they were.
+    #[test]
+    fn a_voice_settings_file_without_the_system_sound_reads_as_off() {
+        let old: VoiceSettings = serde_json::from_value(
+            serde_json::json!({ "pushToTalk": true, "inputSensitivity": 7 }),
+        )
+        .unwrap();
+        assert!(old.push_to_talk && !old.system_echo);
+        assert_eq!(old.input_sensitivity, 7);
+        let written = json(VoiceSettings {
+            system_echo: true,
+            ..old
+        });
+        assert_eq!(written["systemEcho"], true);
+        assert_eq!(written["pushToTalk"], true);
     }
 
     #[tokio::test]

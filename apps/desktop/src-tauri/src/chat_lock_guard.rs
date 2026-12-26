@@ -1318,6 +1318,7 @@ pub(crate) const FREE: &[&str] = &[
     "scoped_voice_select_devices",
     "scoped_voice_set_input_sensitivity",
     "scoped_voice_set_noise_suppression",
+    "scoped_voice_set_system_echo",
     "scoped_voice_state",
     "scoped_void_loss",
     "scoped_word_filter",

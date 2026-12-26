@@ -46,6 +46,7 @@ function voice(muted = false): ScopedVoiceState {
     outputDeviceId: null,
     aiNoiseSuppression: false,
     inputSensitivity: 0,
+    systemEcho: null,
     call: { forwarded: false, relayingFor: 0, notice: null },
   };
 }

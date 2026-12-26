@@ -21,9 +21,10 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use hub_audio::{
-    DecodedPlayout, FRAME_SAMPLES_PER_CHANNEL, MediaBinding, MediaDatagram, MeterReading,
-    PeerVolume, PlayoutSource, PlayoutStats, ReceiverReport, VoiceBitrate, VoiceLinkId,
-    VoiceMediaError, VoiceMixer, VoiceProcessingConfig, VoiceReceiver, VoiceSender, VoiceTuning,
+    DecodedPlayout, EchoReference, EchoReport, FRAME_SAMPLES_PER_CHANNEL, MediaBinding,
+    MediaDatagram, MeterReading, PeerVolume, PlayoutSource, PlayoutStats, ReceiverReport,
+    VoiceBitrate, VoiceLinkId, VoiceMediaError, VoiceMixer, VoiceProcessingConfig, VoiceReceiver,
+    VoiceSender, VoiceTuning,
 };
 use hub_core::ids::{AccountId, DeviceId};
 
@@ -396,12 +397,19 @@ impl VoiceEngine {
         self.sender.set_tuning(tuning)
     }
 
+    /// How the echo canceller did since the last report, for the call's log.
+    pub(super) fn take_echo_report(&mut self) -> Option<EchoReport> {
+        self.sender.take_echo_report()
+    }
+
     /// Encodes one capture frame once and addresses it to every link still
-    /// sending. Empty while muted and for a frame left to discontinuous
-    /// transmission.
+    /// sending, its echo taken off by `reference`, or by the mixes played so
+    /// far without one. Empty while muted and for a frame left to
+    /// discontinuous transmission.
     pub(super) fn encode_capture(
         &mut self,
         pcm: &[i16],
+        reference: Option<&EchoReference>,
         capture_timestamp_us: u64,
         discontinuous: bool,
     ) -> Result<Vec<(VoiceLinkId, MediaDatagram)>, VoiceMediaError> {
@@ -411,9 +419,12 @@ impl VoiceEngine {
         if self.muted {
             return Ok(Vec::new());
         }
-        let encoded = self
-            .sender
-            .encode(pcm, capture_timestamp_us, discontinuous)?;
+        let encoded = self.sender.encode_with_reference(
+            pcm,
+            reference,
+            capture_timestamp_us,
+            discontinuous,
+        )?;
         self.capture = Some(self.sender.last_capture());
         let Some(frame) = encoded else {
             return Ok(Vec::new());
@@ -575,8 +586,9 @@ impl VoiceEngine {
     /// their frames, the watched stream's sound `stream` when it has a frame
     /// and this tick's soundboard frames `sounds` are mixed into one
     /// playback frame, which also becomes the echo canceller's far-end
-    /// reference. Deafened, the sounds are discarded as voice is. `None`
-    /// when nothing plays.
+    /// reference for a capture that brings none; so does the silence of a
+    /// tick that plays nothing. Deafened, the sounds are discarded as voice
+    /// is. `None` when nothing plays.
     pub(super) fn playout(
         &mut self,
         stream: Option<&[i16]>,
@@ -613,9 +625,8 @@ impl VoiceEngine {
             self.speakers.remove(&key);
             self.mixer.forget(key);
         }
-        if let Some(mix) = &mix {
-            self.sender.feed_render(mix);
-        }
+        self.sender
+            .feed_render(mix.as_deref().unwrap_or(&[0; FRAME_SAMPLES_PER_CHANNEL]));
         Ok(mix)
     }
 

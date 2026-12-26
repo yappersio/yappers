@@ -29,8 +29,8 @@ use std::{
 };
 
 use hub_audio::{
-    MediaBinding, MediaDatagram, ReceiverReport, VoiceBitrate, VoiceLinkId, VoiceMediaError,
-    VoiceProcessingConfig,
+    EchoReport, MediaBinding, MediaDatagram, ReceiverReport, VoiceBitrate, VoiceLinkId,
+    VoiceMediaError, VoiceProcessingConfig,
 };
 #[cfg(test)]
 use hub_core::ids::AccountId;
@@ -80,6 +80,9 @@ const AUTHORITY_BACKSTOP_INTERVAL: Duration = Duration::from_secs(60);
 /// How often every link rotates its outgoing media key (`docs/mvp-plan.md`
 /// section 3.7: "her 60 saniyede").
 const KEY_ROTATION_INTERVAL: Duration = Duration::from_secs(60);
+/// The echo canceller's figures go to the log every this many key rotations, five minutes, and
+/// at the call's end.
+const ECHO_REPORT_ROTATIONS: u64 = 5;
 const LINK_EVENT_CAPACITY: usize = 256;
 const LINK_COMMAND_CAPACITY: usize = 8;
 
@@ -667,6 +670,9 @@ impl VoiceSession {
         // Speaking after a mute waits for a recheck started after it ended.
         let mut unmute = UnmuteGate::default();
         let mut recheck_again = false;
+        // A capture frame was left out: the next one the engine gets does not follow the last.
+        let mut capture_skipped = false;
+        let mut rotations = 0_u64;
         let mut mix_sequence = 0_u64;
 
         let result = loop {
@@ -743,7 +749,7 @@ impl VoiceSession {
                     };
                     self.core.handle_soundboard(request);
                 }
-                VoiceWork::Capture(capture) => {
+                VoiceWork::Capture(mut capture) => {
                     if self.media.stop_token().is_cancelled() {
                         break Ok(());
                     }
@@ -751,6 +757,7 @@ impl VoiceSession {
                     self.core.engine.set_muted(muted);
                     if muted {
                         muted_since_validation = true;
+                        capture_skipped = true;
                         self.media.clear_capture();
                         continue;
                     }
@@ -761,6 +768,8 @@ impl VoiceSession {
                         unmute.await_recheck(self.start_recheck(&mut recheck_again));
                     }
                     if unmute.holds() {
+                        // The frame that said so may be the one left out here.
+                        capture_skipped = true;
                         continue;
                     }
                     // A change of the voice settings reaches the capture chain
@@ -768,9 +777,12 @@ impl VoiceSession {
                     if let Err(error) = self.core.engine.set_tuning(self.settings.tuning()) {
                         break Err(error.into());
                     }
+                    let reference = capture.take_echo_reference();
                     let (pcm, capture_timestamp_us, discontinuous) = capture.into_parts();
+                    let discontinuous = std::mem::take(&mut capture_skipped) || discontinuous;
                     let outgoing = match self.core.engine.encode_capture(
                         &pcm,
+                        reference.as_ref(),
                         capture_timestamp_us,
                         discontinuous,
                     ) {
@@ -843,11 +855,16 @@ impl VoiceSession {
                     if let Err(error) = self.core.rotate_keys() {
                         break Err(error);
                     }
+                    rotations += 1;
+                    if rotations.is_multiple_of(ECHO_REPORT_ROTATIONS) {
+                        log_echo_report(self.core.engine.take_echo_report());
+                    }
                 }
                 },
             }
         };
 
+        log_echo_report(self.core.engine.take_echo_report());
         let closed = self.core.finish_all(LiveAudioSessionEnd::LocalStop);
         self.media.clear_capture();
         self.media.stop_token().cancel();
@@ -873,6 +890,30 @@ impl VoiceSession {
             links: self.core.finished,
         })
     }
+}
+
+/// Logs how the echo canceller did, in levels and counts alone: whether it had a reference, what
+/// it found and what it left. A figure the call never gave is left out.
+fn log_echo_report(report: Option<EchoReport>) {
+    let Some(report) = report else {
+        return;
+    };
+    let rounded = |value: Option<f32>| value.map(|value| f64::from((value * 10.0).round()) / 10.0);
+    let canceller = report.canceller;
+    tracing::info!(
+        frames = report.frames,
+        reference_percent = report.reference_percent,
+        system_percent = report.system_percent,
+        reference_missing = report.missing_blocks,
+        reference_dropped = report.dropped_blocks,
+        erl_db = rounded(canceller.map(|stats| stats.return_loss_db)),
+        erle_db = rounded(canceller.map(|stats| stats.enhancement_db)),
+        delay_ms = canceller.map(|stats| stats.delay_ms),
+        echo_in_dbfs = rounded(report.echo_in_dbfs),
+        echo_out_dbfs = rounded(report.echo_out_dbfs),
+        voice_gain_db = rounded(report.voice_gain_db),
+        "media: echo report"
+    );
 }
 
 /// Holds speaking back after an unmute until a recheck that started after

@@ -1,6 +1,7 @@
 use hub_audio::{
-    CaptureChain, FRAME_SAMPLES_PER_CHANNEL, GATE_HOLD_FRAMES, GATE_RELEASE_SAMPLES,
-    MAX_GATE_SENSITIVITY, VoiceProcessingConfig, VoiceProcessingError, VoiceTuning,
+    CAPTURE_HOLD_SAMPLES, CaptureChain, EchoReference, FRAME_SAMPLES_PER_CHANNEL, GATE_HOLD_FRAMES,
+    GATE_RELEASE_SAMPLES, MAX_GATE_SENSITIVITY, VoiceProcessingConfig, VoiceProcessingError,
+    VoiceTuning,
 };
 
 /// No stage of the pipeline, so a frame comes out as it went in.
@@ -287,4 +288,219 @@ fn a_pause_does_not_leave_the_echo_reference_behind() {
         run(true) == run(false),
         "the echo reference still lags after the pause"
     );
+}
+
+const ECHO_ONLY: VoiceProcessingConfig = VoiceProcessingConfig {
+    echo_cancellation: true,
+    noise_suppression: None,
+    ai_noise_suppression: false,
+    automatic_gain_control: false,
+    high_pass_filter: false,
+};
+
+/// Noise in bursts, `frames` frames of it.
+fn bursts(frames: usize) -> Vec<Vec<i16>> {
+    let mut state = 0x2545_f491_u32;
+    (0..frames)
+        .map(|frame| {
+            (0..FRAME_SAMPLES_PER_CHANNEL)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    if frame % 15 < 9 {
+                        ((state % 16_001) as i32 - 8_000) as i16
+                    } else {
+                        0
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn energy(pcm: &[i16]) -> f64 {
+    pcm.iter().map(|&s| f64::from(s) * f64::from(s)).sum()
+}
+
+/// Ticks that ran ahead of the microphone (a stall, a clock a little faster) and no sign of it in
+/// the capture: the queue once stayed as far behind for the rest of the call, the echo then came
+/// before its reference, and nothing could be cancelled any more.
+#[test]
+fn a_mix_that_ran_ahead_is_not_kept_behind() {
+    const FRAMES: usize = 700;
+    /// 60 ms from the mix to the microphone, less than the 160 ms the queue holds.
+    const ECHO_FRAMES: usize = 3;
+    let far_end = bursts(FRAMES);
+    let mut chain = CaptureChain::new(ECHO_ONLY).unwrap();
+    let (mut heard, mut left) = (0.0, 0.0);
+    for frame in 0..FRAMES {
+        chain.feed_render(&far_end[frame]);
+        // Ten frames never reach the chain, and it is not told.
+        if (100..110).contains(&frame) || frame < ECHO_FRAMES {
+            continue;
+        }
+        let microphone: Vec<i16> = far_end[frame - ECHO_FRAMES]
+            .iter()
+            .map(|sample| sample / 4)
+            .collect();
+        let out = chain.process(&microphone, false).unwrap();
+        if frame >= 500 {
+            heard += energy(&microphone);
+            left += energy(&out.pcm);
+        }
+    }
+    assert!(left < heard / 1_000.0, "{left} of {heard} left");
+}
+
+/// What a frame brings is its reference; the mix fed meanwhile, here a wrong one, is not looked at.
+#[test]
+fn a_frames_own_reference_takes_its_echo_off() {
+    const FRAMES: usize = 400;
+    let far_end = bursts(FRAMES);
+    let wrong = tone(LOUD);
+    let mut chain = CaptureChain::new(ECHO_ONLY).unwrap();
+    let (mut heard, mut left) = (0.0, 0.0);
+    for frame in 2..FRAMES {
+        chain.feed_render(&wrong);
+        let reference = EchoReference::new(far_end[frame].clone(), false, 0);
+        let microphone: Vec<i16> = far_end[frame - 2].iter().map(|sample| sample / 4).collect();
+        let out = chain
+            .process_with_reference(&microphone, Some(&reference), false)
+            .unwrap();
+        if frame >= 250 {
+            heard += energy(&microphone);
+            left += energy(&out.pcm);
+        }
+    }
+    assert!(left < heard / 1_000.0, "{left} of {heard} left");
+    let report = chain.take_echo_report().unwrap();
+    assert_eq!(report.system_percent, 0);
+    assert!(report.reference_percent > 50, "{report:?}");
+    assert!(report.canceller.unwrap().delay_ms > 0, "{report:?}");
+}
+
+/// The whole system's sound is compared and gone: with a silent microphone the chain sends its
+/// own comfort noise at the very floor, and nothing in it follows the reference.
+#[test]
+fn nothing_of_a_reference_ever_leaves_the_chain() {
+    let mut chain = CaptureChain::new(VoiceProcessingConfig::default()).unwrap();
+    let silence = vec![0_i16; FRAME_SAMPLES_PER_CHANNEL];
+    let (mut played, mut sent) = (Vec::new(), Vec::new());
+    for pcm in bursts(300) {
+        let reference = EchoReference::new(pcm, true, 0);
+        let out = chain
+            .process_with_reference(&silence, Some(&reference), false)
+            .unwrap();
+        played.extend_from_slice(reference.pcm());
+        sent.extend_from_slice(&out.pcm);
+    }
+    let mean = energy(&sent) / sent.len() as f64;
+    assert!(mean.sqrt() < 33.0, "louder than -60 dBFS: {}", mean.sqrt());
+    // Against every delay up to 60 ms: a leak would stand out at its own.
+    let likeness = (0..2_880)
+        .step_by(4)
+        .map(|delay| {
+            let common: f64 = played
+                .iter()
+                .zip(&sent[delay..])
+                .map(|(&a, &b)| f64::from(a) * f64::from(b))
+                .sum();
+            common.abs() / (energy(&played) * energy(&sent)).sqrt().max(1.0)
+        })
+        .fold(0.0, f64::max);
+    assert!(likeness < 0.03, "{likeness}");
+}
+
+/// The first reference of the whole system holds the microphone back by 20 ms, in a crossfade: no
+/// gap, no step, and it stays held when a later frame falls back to this app's own sound.
+#[test]
+fn the_microphone_is_held_back_without_a_gap_or_a_step() {
+    let mut chain = CaptureChain::new(plain()).unwrap();
+    let signal: Vec<i16> = (0..20 * FRAME_SAMPLES_PER_CHANNEL)
+        .map(|sample| {
+            // Half a cycle more than whole ones in 20 ms: a switch at once would step.
+            let phase = std::f32::consts::TAU * 125.0 * sample as f32 / 48_000.0;
+            (phase.cos() * LOUD) as i16
+        })
+        .collect();
+    let played = vec![0_i16; FRAME_SAMPLES_PER_CHANNEL];
+    let mut out = Vec::new();
+    for (frame, pcm) in signal.chunks_exact(FRAME_SAMPLES_PER_CHANNEL).enumerate() {
+        let reference = EchoReference::new(played.clone(), (6..12).contains(&frame), 0);
+        out.extend(
+            chain
+                .process_with_reference(pcm, Some(&reference), false)
+                .unwrap()
+                .pcm,
+        );
+    }
+    assert_eq!(
+        out[FRAME_SAMPLES_PER_CHANNEL..6 * FRAME_SAMPLES_PER_CHANNEL],
+        signal[FRAME_SAMPLES_PER_CHANNEL..6 * FRAME_SAMPLES_PER_CHANNEL],
+        "not held before"
+    );
+    let held = 7 * FRAME_SAMPLES_PER_CHANNEL;
+    assert_eq!(
+        out[held..],
+        signal[held - CAPTURE_HOLD_SAMPLES..signal.len() - CAPTURE_HOLD_SAMPLES],
+        "held from then on, and through the fallback"
+    );
+    // The tone's own steps are 131 at most.
+    let step = out[FRAME_SAMPLES_PER_CHANNEL..]
+        .windows(2)
+        .map(|pair| (i32::from(pair[1]) - i32::from(pair[0])).abs())
+        .max();
+    assert!(step.unwrap() < 200, "{step:?}");
+}
+
+/// Voiced sound in bursts, `frames` frames of it: a saw whose pitch moves from burst to burst. As
+/// a voice or music does, and noise does not, it resembles itself a moment later.
+fn voiced(frames: usize) -> Vec<i16> {
+    let mut phase = 0.0_f32;
+    (0..frames * FRAME_SAMPLES_PER_CHANNEL)
+        .map(|sample| {
+            let burst = sample / (12 * FRAME_SAMPLES_PER_CHANNEL);
+            let pitch = 110.0 + (burst * 37 % 90) as f32;
+            phase = (phase + pitch / 48_000.0).fract();
+            let loud = sample % (12 * FRAME_SAMPLES_PER_CHANNEL) < 8 * FRAME_SAMPLES_PER_CHANNEL;
+            if loud {
+                ((phase - 0.5) * 12_000.0) as i16
+            } else {
+                0
+            }
+        })
+        .collect()
+}
+
+/// A tap that delivers the system's sound 30 ms after the microphone heard it: the first hold is
+/// not enough, AEC3 finds no delay, and the chain holds the microphone longer until it does.
+#[test]
+fn a_reference_that_comes_too_late_is_waited_for() {
+    const FRAMES: usize = 1_200;
+    const LATE: usize = 1_440;
+    let far_end = voiced(FRAMES);
+    let mut chain = CaptureChain::new(ECHO_ONLY).unwrap();
+    let (mut heard, mut left) = (0.0, 0.0);
+    for frame in 2..FRAMES {
+        let now = frame * FRAME_SAMPLES_PER_CHANNEL;
+        let late = now - LATE;
+        let reference = EchoReference::new(
+            far_end[late..late + FRAME_SAMPLES_PER_CHANNEL].to_vec(),
+            true,
+            0,
+        );
+        let microphone: Vec<i16> = far_end[now..now + FRAME_SAMPLES_PER_CHANNEL]
+            .iter()
+            .map(|sample| sample / 4)
+            .collect();
+        let out = chain
+            .process_with_reference(&microphone, Some(&reference), false)
+            .unwrap();
+        if frame >= 1_000 {
+            heard += energy(&microphone);
+            left += energy(&out.pcm);
+        }
+    }
+    assert!(left < heard / 1_000.0, "{left} of {heard} left");
 }
