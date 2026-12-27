@@ -90,6 +90,7 @@ export const deviceMessages = {
   inspectorTitle: "Detalles del dispositivo",
   closeDetails: "Cerrar los detalles del dispositivo",
   connectionOnline: "En línea",
+  connectionChecking: "Comprobando la conexión",
   connectionOffline: "Sin conexión",
   connectionUnknown: "Conexión desconocida",
   statusLabel: "Estado",

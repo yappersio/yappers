@@ -28,8 +28,10 @@ function DeviceConnectionText({ device, connection }: {
   const { messages, localeTag } = useI18n();
   const now = Date.now();
   const text = messages.devices;
-  const seen = connection.state === "online" ? null
+  const seen = connection.state === "online" || connection.state === "checking" ? null
     : lastSeenText(now, deviceConnectionLastSeenMs(device, connection), localeTag, messages.spaceAdmin);
-  const label = connection.state === "online" ? text.connectionOnline : connection.state === "offline" ? text.connectionOffline : text.connectionUnknown;
+  const label = connection.state === "online" ? text.connectionOnline
+    : connection.state === "checking" ? text.connectionChecking
+    : connection.state === "offline" ? text.connectionOffline : text.connectionUnknown;
   return <span className="device-connection-cue" data-device-connection={connection.state}>{seen === null ? label : `${label} · ${seen}`}</span>;
 }

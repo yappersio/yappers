@@ -9,7 +9,7 @@ const peer = () => ({ endpointId: "c".repeat(64), accountId: null, deviceId: nul
   connectedSinceMs: 5000, purpose: "unknown", purposeAccountId: null, purposeDeviceId: null,
   purposeDeviceGeneration: null, purposeSpaceId: null, purposeSpaceName: null, purposeDisplayName: null,
   connectionCount: 1, rttMs: null });
-const snapshot = () => ({ ...binding, capturedAtMs: 1000, available: true, partial: false,
+const snapshot = () => ({ ...binding, capturedAtMs: 1000, available: true, partial: false, settling: false,
   homeRelayHost: "eu-1.relay.yappers.io", privateMode: false, peers: [peer()],
   deviceConnections: [] as unknown[] });
 beforeEach(() => vi.mocked(invoke).mockReset());
@@ -92,6 +92,12 @@ describe("connected peer native boundary", () => {
     Object.assign(value.peers[0], { kind: "person", accountId: "e".repeat(64), isSibling: false,
       paths: ["relayed"], relayHosts: [], directPaths: ["direct_lan"] });
     expect(() => parseConnectedPeers(value, binding)).toThrow("direct");
+  });
+  it("requires a boolean settling flag", () => {
+    expect(parseConnectedPeers({ ...snapshot(), settling: true }, binding).settling).toBe(true);
+    for (const settling of [undefined, null, 1, "true"]) {
+      expect(() => parseConnectedPeers({ ...snapshot(), settling }, binding)).toThrow();
+    }
   });
   it("rejects zero current connections and a populated unavailable inventory", () => {
     const value = snapshot(); value.peers[0].connectionCount = 0;

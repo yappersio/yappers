@@ -82,6 +82,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   inspectorTitle: "Cihaz ayrıntıları",
   closeDetails: "Cihaz ayrıntılarını kapat",
   connectionOnline: "Çevrimiçi",
+  connectionChecking: "Bağlantı kontrol ediliyor",
   connectionOffline: "Çevrimdışı",
   connectionUnknown: "Bağlantı bilinmiyor",
   statusLabel: "Durum",

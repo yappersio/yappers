@@ -2,7 +2,7 @@ import type { DeviceSnapshot } from "../../bridge/backend";
 import type { ConnectedPeerBinding, ConnectedPeersSnapshot } from "../../bridge/connectedPeersBridge";
 
 export interface DeviceConnectionView {
-  state: "online" | "offline" | "unknown";
+  state: "online" | "offline" | "checking" | "unknown";
   lastSeenMs: number | null;
 }
 const MAX_LIVE_READING_AGE_MS = 10_000;
@@ -17,6 +17,8 @@ export function deviceConnectionView(device: DeviceSnapshot, binding: ConnectedP
   if (device.status !== "active") return { state: "unknown", lastSeenMs: recorded?.lastSeenMs ?? null };
   // A device the reading does not cover yet stays unknown.
   if (recorded === undefined) return { state: "unknown", lastSeenMs: null };
+  if (recorded.online === null && snapshot.available && !snapshot.partial && snapshot.settling)
+    return { state: "checking", lastSeenMs: null };
   return { state: recorded.online === true && snapshot.available ? "online"
     : recorded.online === false && snapshot.available && !snapshot.partial ? "offline" : "unknown",
     lastSeenMs: recorded.online === true ? null : recorded.lastSeenMs };
@@ -28,7 +30,7 @@ export function deviceConnectionView(device: DeviceSnapshot, binding: ConnectedP
  * live reading or, when it never observed a contact, the snapshot's declaration time.
  */
 export function deviceConnectionLastSeenMs(device: DeviceSnapshot, connection: DeviceConnectionView): number | null {
-  if (connection.state === "online") return null;
+  if (connection.state === "online" || connection.state === "checking") return null;
   if (connection.lastSeenMs === null) return device.lastActiveAtMs;
   if (device.lastActiveAtMs === null) return connection.lastSeenMs;
   return Math.max(connection.lastSeenMs, device.lastActiveAtMs);

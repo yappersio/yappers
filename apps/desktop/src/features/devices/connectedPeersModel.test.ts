@@ -18,7 +18,7 @@ const peer = (id: string, extra: Partial<ConnectedPeer> = {}): ConnectedPeer => 
   purposeDisplayName: null, connectionCount: 1, rttMs: null, ...extra });
 const snapshot = (peers: ConnectedPeer[]): ConnectedPeersSnapshot => ({
   accountId: "a".repeat(64), localDeviceId: "b".repeat(64), localDeviceGeneration: 1,
-  capturedAtMs: 1000, available: true, partial: false, homeRelayHost: null, privateMode: false,
+  capturedAtMs: 1000, available: true, partial: false, settling: false, homeRelayHost: null, privateMode: false,
   peers, deviceConnections: [] });
 
 describe("connected peer kinds", () => {

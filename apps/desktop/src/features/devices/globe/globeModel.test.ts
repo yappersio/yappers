@@ -11,7 +11,7 @@ const peer = (id: string, paths: ConnectedPeer["paths"], rttMs: number | null, e
   purposeDeviceGeneration: null, purposeSpaceId: null, purposeSpaceName: null, purposeDisplayName: null,
   connectionCount: 1, rttMs, ...extra });
 const snapshot = (peers: ConnectedPeer[]): ConnectedPeersSnapshot => ({ accountId: "a".repeat(64),
-  localDeviceId: "b".repeat(64), localDeviceGeneration: 1, capturedAtMs: 1, available: true, partial: false,
+  localDeviceId: "b".repeat(64), localDeviceGeneration: 1, capturedAtMs: 1, available: true, partial: false, settling: false,
   homeRelayHost: null, privateMode: false, peers, deviceConnections: [] });
 
 describe("connection orbit model", () => {

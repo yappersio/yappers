@@ -21,6 +21,7 @@ pub struct ConnectedPeersResponse {
     captured_at_ms: u64,
     available: bool,
     partial: bool,
+    settling: bool,
     /// This endpoint's current home relay host, without a scheme or port.
     home_relay_host: Option<String>,
     /// The account's persisted privacy-mode choice.
@@ -409,6 +410,27 @@ fn own_endpoint_labels(
     (labels, retired)
 }
 
+const SETTLE_TIME: std::time::Duration = std::time::Duration::from_secs(45);
+
+fn device_online(live: bool, complete: bool, settling: bool) -> Option<bool> {
+    if live {
+        Some(true)
+    } else {
+        (complete && !settling).then_some(false)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn live_links_count_even_while_checking() {
+    assert_eq!(device_online(false, true, true), None);
+    assert_eq!(device_online(false, true, false), Some(false));
+    assert_eq!(device_online(false, false, false), None);
+    for settling in [true, false] {
+        assert_eq!(device_online(true, false, settling), Some(true));
+    }
+}
+
 impl DesktopState {
     pub async fn connected_peers(&self) -> Result<ConnectedPeersResponse, DesktopStateError> {
         let started = std::time::Instant::now();
@@ -450,6 +472,7 @@ impl DesktopState {
         let observed = endpoint_connection_snapshot(endpoint);
         let available = observed.is_some();
         let snapshot = observed.unwrap_or_else(|| EndpointConnectionSnapshot {
+            bound_for: std::time::Duration::MAX,
             peers: Vec::new(),
             partial: false,
         });
@@ -588,6 +611,14 @@ impl DesktopState {
             &live_siblings,
             captured_at_ms,
         );
+        let age = self
+            .last_foreground
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .map_or(snapshot.bound_for, |at| {
+                at.elapsed().min(snapshot.bound_for)
+            });
+        let settling = age < SETTLE_TIME;
         let device_connections = devices
             .devices
             .iter()
@@ -605,16 +636,12 @@ impl DesktopState {
                     None
                 } else if device.is_local {
                     available.then_some(true)
-                } else if live {
-                    Some(true)
-                } else if !available
-                    || snapshot.partial
-                    || !identifiable_siblings.contains(&subject)
-                    || endpoint_observed
-                {
-                    None
                 } else {
-                    Some(false)
+                    let complete = available
+                        && !snapshot.partial
+                        && identifiable_siblings.contains(&subject)
+                        && !endpoint_observed;
+                    device_online(live, complete, settling)
                 };
                 let last_seen_ms = if device.is_local {
                     online.filter(|online| *online).map(|_| captured_at_ms)
@@ -635,7 +662,7 @@ impl DesktopState {
                 }
             })
             .collect();
-        tracing::info!(
+        tracing::debug!(
             lock_ms = locked.duration_since(started).as_millis() as u64,
             snapshot_ms = locked.elapsed().as_millis() as u64,
             "device map snapshot"
@@ -647,6 +674,7 @@ impl DesktopState {
             captured_at_ms,
             available,
             partial: snapshot.partial,
+            settling,
             home_relay_host,
             private_mode,
             peers,
@@ -891,6 +919,7 @@ mod tests {
             captured_at_ms: 1,
             available: true,
             partial: false,
+            settling: false,
             home_relay_host: Some("eu-1.relay.yappers.io".to_owned()),
             private_mode: false,
             peers: vec![ConnectedPeerDto {

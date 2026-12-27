@@ -556,7 +556,7 @@ export function installTauriMock(initial) {
           };
           return { accountId: snapshot.account.accountId, localDeviceId: snapshot.account.deviceId,
             localDeviceGeneration: snapshot.account.deviceGeneration, capturedAtMs: Date.now(),
-            available: fixture.available, partial: fixture.partial,
+            available: fixture.available, partial: fixture.partial, settling: fixture.settling ?? false,
             homeRelayHost: fixture.homeRelayHost ?? "eu-1.relay.yappers.io",
             privateMode: fixture.privateMode ?? false,
             peers: fixture.available ? structuredClone(fixture.peers) : [],

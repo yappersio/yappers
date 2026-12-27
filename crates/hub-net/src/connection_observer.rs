@@ -289,6 +289,7 @@ pub struct EndpointHomeRelay {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EndpointConnectionSnapshot {
+    pub bound_for: std::time::Duration,
     pub peers: Vec<ConnectedEndpointObservation>,
     /// Capacity was reached. Observations are a lower bound for this endpoint lifetime.
     pub partial: bool,
@@ -311,6 +312,7 @@ struct Observations {
 
 #[derive(Debug)]
 pub(crate) struct ConnectionObserver {
+    bound_at: std::time::Instant,
     state: Mutex<Observations>,
     capacity: usize,
 }
@@ -321,6 +323,7 @@ pub(crate) struct ConnectionObserverHook(pub(crate) Arc<ConnectionObserver>);
 impl ConnectionObserverHook {
     pub(crate) fn new() -> Self {
         Self(Arc::new(ConnectionObserver {
+            bound_at: std::time::Instant::now(),
             state: Mutex::new(Observations::default()),
             capacity: MAX_OBSERVED_CONNECTIONS,
         }))
@@ -507,6 +510,7 @@ impl ConnectionObserver {
             peer.purpose = purposes.get(remote).map(|tag| tag.purpose.clone());
         }
         EndpointConnectionSnapshot {
+            bound_for: self.bound_at.elapsed(),
             peers: peers.into_values().collect(),
             partial,
         }
@@ -1273,6 +1277,7 @@ mod tests {
         let (first, inbound) = connect(&client, &server, b"cap/one").await;
         let (second, other_inbound) = connect(&client, &server, b"cap/two").await;
         let hook = ConnectionObserverHook(Arc::new(ConnectionObserver {
+            bound_at: std::time::Instant::now(),
             state: Mutex::new(Observations::default()),
             capacity: 1,
         }));

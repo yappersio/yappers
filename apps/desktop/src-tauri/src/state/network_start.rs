@@ -51,7 +51,12 @@ impl DesktopState {
             return;
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        self.app.set_mobile_background(!foreground && !stopping);
+        {
+            if foreground && !stopping {
+                *self.last_foreground.lock_unpoisoned() = Some(std::time::Instant::now());
+            }
+            self.app.set_mobile_background(!foreground && !stopping);
+        }
         self.app.set_mailbox_foreground(foreground && !stopping);
     }
 

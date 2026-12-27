@@ -752,6 +752,7 @@ pub struct DesktopState {
     device_revocation_events: tokio::sync::broadcast::Sender<CurrentDeviceRevocationResponse>,
     #[cfg(test)]
     content_custody_gate: Mutex<Option<NetworkOperationTestGate>>,
+    last_foreground: Mutex<Option<std::time::Instant>>,
     network_condition: Mutex<NetworkCondition>,
     network_generation_value: AtomicU64,
     network_generation_exhausted: AtomicBool,
@@ -2534,6 +2535,7 @@ impl DesktopState {
             device_revocation_events: tokio::sync::broadcast::channel(16).0,
             #[cfg(test)]
             content_custody_gate: Mutex::new(None),
+            last_foreground: Mutex::new(None),
             network_condition: Mutex::new(NetworkCondition::healthy(network_status)),
             network_generation_value: AtomicU64::new(0),
             network_generation_exhausted: AtomicBool::new(false),

@@ -5,10 +5,18 @@ import { deviceConnectionLastSeenMs, deviceConnectionView, type DeviceConnection
 const binding = { accountId: "a".repeat(64), localDeviceId: "b".repeat(64), localDeviceGeneration: 1 };
 const device: DeviceSnapshot = { unused: false, unseenSinceRestore: false, inactive: false, deviceId: "c".repeat(64), deviceGeneration: 1, status: "active", isLocal: false,
   irohEndpointId: "d".repeat(64), name: null, platform: null, addedAtMs: 999, lastActiveAtMs: 999 };
-const value = (): ConnectedPeersSnapshot => ({ ...binding, capturedAtMs: 1000, available: true, partial: false,
+const value = (): ConnectedPeersSnapshot => ({ ...binding, capturedAtMs: 1000, available: true, partial: false, settling: false,
   homeRelayHost: null, privateMode: false, peers: [],
   deviceConnections: [{ deviceId: device.deviceId, deviceGeneration: 1, online: false, lastSeenMs: null }] });
 describe("device authority is not live status", () => {
+  it("hides last seen while checking a complete reading", () => {
+    const snapshot = { ...value(), settling: true };
+    snapshot.deviceConnections[0].online = null;
+    const view = deviceConnectionView(device, binding, snapshot, 1000);
+    expect(view).toEqual({ state: "checking", lastSeenMs: null });
+    expect(deviceConnectionLastSeenMs(device, view)).toBeNull();
+    expect(deviceConnectionView(device, binding, { ...snapshot, partial: true }, 1000).state).toBe("unknown");
+  });
   it("an authorized offline device stays offline with no time inferred from added/legacy active metadata", () => {
     expect(deviceConnectionView(device, binding, value(), 1000)).toEqual({ state: "offline", lastSeenMs: null });
   });

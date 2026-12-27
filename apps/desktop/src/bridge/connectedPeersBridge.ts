@@ -62,6 +62,7 @@ export interface ConnectedPeersSnapshot extends ConnectedPeerBinding {
   available: boolean;
   /** Observation capacity was reached; displayed peers are a lower bound. */
   partial: boolean;
+  settling: boolean;
   /** This endpoint's current home relay host, when one is reported. */
   homeRelayHost: string | null;
   /** The account's persisted privacy-mode choice. */
@@ -169,7 +170,7 @@ function peer(value: unknown): ConnectedPeer {
 export function parseConnectedPeers(value: unknown, binding: ConnectedPeerBinding): ConnectedPeersSnapshot {
   const row = record(value, "Connected peers");
   exactKeys(row, ["accountId", "localDeviceId", "localDeviceGeneration", "capturedAtMs",
-    "available", "partial", "homeRelayHost", "privateMode", "peers", "deviceConnections"],
+    "available", "partial", "settling", "homeRelayHost", "privateMode", "peers", "deviceConnections"],
   "Connected peers");
   assertScopedId(row.accountId, "Connected local account");
   assertScopedId(row.localDeviceId, "Connected local device");
@@ -179,6 +180,7 @@ export function parseConnectedPeers(value: unknown, binding: ConnectedPeerBindin
     row.localDeviceGeneration !== binding.localDeviceGeneration) throw new BridgeValidationError("Connected peer reader changed");
   assertSafeCount(row.capturedAtMs, "Connected capture time");
   assertBoolean(row.available, "Connected availability");
+  assertBoolean(row.settling, "Connected settling");
   assertBoolean(row.partial, "Connected partial");
   const homeRelayHost = row.homeRelayHost === null ? null : relayHost(row.homeRelayHost, "Connected home relay");
   assertBoolean(row.privateMode, "Connected privacy mode");
@@ -205,7 +207,7 @@ export function parseConnectedPeers(value: unknown, binding: ConnectedPeerBindin
   }
   return { accountId: row.accountId, localDeviceId: row.localDeviceId,
     localDeviceGeneration: row.localDeviceGeneration, capturedAtMs: row.capturedAtMs,
-    available: row.available, partial: row.partial, homeRelayHost, privateMode: row.privateMode,
+    available: row.available, partial: row.partial, settling: row.settling, homeRelayHost, privateMode: row.privateMode,
     peers, deviceConnections };
 }
 

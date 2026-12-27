@@ -4,7 +4,7 @@ import { connectedBindingKey } from "./connectedPeersModel";
 import { createConnectedPeersQuery } from "./connectedPeersQuery";
 
 const binding = { accountId: "a".repeat(64), localDeviceId: "b".repeat(64), localDeviceGeneration: 1 };
-const result = (at: number): ConnectedPeersSnapshot => ({ ...binding, capturedAtMs: at, available: true, partial: false,
+const result = (at: number): ConnectedPeersSnapshot => ({ ...binding, capturedAtMs: at, available: true, partial: false, settling: false,
   homeRelayHost: null, privateMode: false, peers: [], deviceConnections: [] });
 function fixture() {
   let identity: string | null = connectedBindingKey(binding), visible = true;

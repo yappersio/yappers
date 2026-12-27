@@ -18,7 +18,7 @@ const peer = (id: string, paths: ConnectedPeer["paths"], extra: Partial<Connecte
   connectionCount: paths.length, rttMs: null, ...extra });
 const snapshot = (overrides: Partial<ConnectedPeersSnapshot> = {}): ConnectedPeersSnapshot => ({
   accountId: "a".repeat(64), localDeviceId: "b".repeat(64), localDeviceGeneration: 1,
-  capturedAtMs: 123, available: true, partial: false, homeRelayHost: "eu-1.relay.yappers.io",
+  capturedAtMs: 123, available: true, partial: false, settling: false, homeRelayHost: "eu-1.relay.yappers.io",
   privateMode: false, peers: [], deviceConnections: [], ...overrides });
 function render(data: ConnectedPeersSnapshot | null, locale: "en" | "tr" = "en",
   overrides: Partial<ConnectedPeersQueryState> = {}) {

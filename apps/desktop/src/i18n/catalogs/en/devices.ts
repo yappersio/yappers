@@ -81,6 +81,7 @@ export const deviceMessages = {
   inspectorTitle: "Device details",
   closeDetails: "Close device details",
   connectionOnline: "Online",
+  connectionChecking: "Checking connection",
   connectionOffline: "Offline",
   connectionUnknown: "Connection unknown",
   statusLabel: "Status",
