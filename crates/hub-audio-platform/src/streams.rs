@@ -79,10 +79,33 @@ impl AudioStreamFault {
     }
 }
 
+// On Windows a vanished device can leave cpal with a closed event handle.
+struct GuardedStream<T>(Option<T>);
+
+impl<T> Drop for GuardedStream<T> {
+    fn drop(&mut self) {
+        if let Some(stream) = self.0.take() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(stream)));
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn stream_drop_keeps_the_caller_alive() {
+    struct Broken;
+    impl Drop for Broken {
+        fn drop(&mut self) {
+            panic!("closed handle");
+        }
+    }
+    drop(GuardedStream(Some(Broken)));
+}
+
 pub struct DesktopAudioStreams {
     /// `None` without a microphone (see [`SelectedAudioDevices::input_device_id`]).
-    input: Option<Stream>,
-    output: Stream,
+    input: GuardedStream<Stream>,
+    output: GuardedStream<Stream>,
     capture: Arc<CallbackRing>,
     playback: Arc<CallbackRing>,
     /// What the output callback played, for the echo canceller's reference.
@@ -199,8 +222,8 @@ impl DesktopAudioStreams {
         .map_err(|fault| output_side.fail(fault))?;
 
         Ok(Self {
-            input,
-            output,
+            input: GuardedStream(input),
+            output: GuardedStream(Some(output)),
             capture,
             playback,
             played,
@@ -224,7 +247,7 @@ impl DesktopAudioStreams {
 
     /// Starts both streams; a failure is kept with its detail ([`Self::failure_detail`]).
     pub fn start(&self) -> Result<(), AudioPlatformError> {
-        if let Err(error) = self.output.play() {
+        if let Err(error) = self.output.0.as_ref().expect("output stream").play() {
             let platform = AudioPlatformError::StartOutput(map_fault(error.kind()));
             self.failure.keep(
                 self.output_side
@@ -233,10 +256,10 @@ impl DesktopAudioStreams {
             );
             return Err(platform);
         }
-        if let (Some(input), Some(side)) = (self.input.as_ref(), self.input_side.as_ref())
+        if let (Some(input), Some(side)) = (self.input.0.as_ref(), self.input_side.as_ref())
             && let Err(error) = input.play()
         {
-            let _ = self.output.pause();
+            let _ = self.output.0.as_ref().expect("output stream").pause();
             let platform = AudioPlatformError::StartInput(map_fault(error.kind()));
             self.failure
                 .keep(side.fail(backend_fault(platform, &error)).detail);
@@ -248,11 +271,15 @@ impl DesktopAudioStreams {
     pub fn pause(&self) -> Result<(), AudioPlatformError> {
         let input = self
             .input
+            .0
             .as_ref()
             .map_or(Ok(()), StreamTrait::pause)
             .map_err(|error| AudioPlatformError::PauseInput(map_fault(error.kind())));
         let output = self
             .output
+            .0
+            .as_ref()
+            .expect("output stream")
             .pause()
             .map_err(|error| AudioPlatformError::PauseOutput(map_fault(error.kind())));
         input.and(output)
