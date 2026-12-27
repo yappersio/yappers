@@ -6,6 +6,28 @@ use hub_core::{
     wire::Ed25519PublicKey,
 };
 
+type PendingSlot = (hub_core::ids::AccountId, StoreId);
+
+fn first_pending(key: PendingSlot, pending: bool) -> bool {
+    use std::{collections::VecDeque, sync::Mutex};
+
+    static SLOTS: Mutex<VecDeque<PendingSlot>> = Mutex::new(VecDeque::new());
+    let mut slots = SLOTS.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(index) = slots.iter().position(|slot| *slot == key) {
+        if !pending {
+            slots.remove(index);
+        }
+        return false;
+    }
+    if pending {
+        if slots.len() == 256 {
+            slots.pop_front();
+        }
+        slots.push_back(key);
+    }
+    pending
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn turn(
     store: &Arc<Store>,
@@ -22,8 +44,16 @@ pub(super) async fn turn(
     // A reader refuses a recovery record whose publisher slot is still pending (0.0.1 test
     // #80): a newly paired device publishes none until its slot is confirmed, and the copy
     // another device published stands meanwhile.
-    if own_slot_pending(store, account, device, service) {
-        tracing::info!("mailbox: no recovery record from this device while its slot is pending");
+    let pending = own_slot_pending(store, account, device, service);
+    let first = first_pending((account, service), pending);
+    if pending {
+        const MESSAGE: &str =
+            "mailbox: no recovery record from this device while its slot is pending";
+        if first {
+            tracing::info!("{MESSAGE}");
+        } else {
+            tracing::debug!("{MESSAGE}");
+        }
         return Ok((true, 0));
     }
     let (previous, current) = match candidate::plan(
