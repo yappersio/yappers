@@ -191,6 +191,73 @@ impl BegunPairingComparison {
     }
 }
 
+async fn read_profile<T>(
+    mut read: impl FnMut() -> Result<T, ProfileSearchError>,
+) -> Result<T, ProfileSearchError> {
+    use tokio::time::{Instant, sleep_until};
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match read() {
+            Err(ProfileSearchError::AccountView(error)) if error.publication_in_flight() => {
+                let next = Instant::now() + Duration::from_millis(50);
+                sleep_until(next.min(deadline)).await;
+                if next > deadline || Instant::now() > deadline {
+                    return Err(error.into());
+                }
+            }
+            result => return result,
+        }
+    }
+}
+
+#[cfg(test)]
+mod profile_read_tests {
+    use super::*;
+    use tokio::time::Instant;
+
+    fn busy() -> ProfileSearchError {
+        crate::RebuildAccountViewError::from(crate::AccountViewPublicationError::Store(
+            hub_store::AccountViewEvidenceStoreError::PublicationInFlight,
+        ))
+        .into()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retries_until_ready() {
+        let start = Instant::now();
+        let mut attempts = 0;
+        let result = read_profile(|| {
+            attempts += 1;
+            if attempts <= 3 { Err(busy()) } else { Ok(7) }
+        })
+        .await;
+        assert_eq!(result.unwrap(), 7);
+        assert_eq!(start.elapsed(), Duration::from_millis(150));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stops_after_ten_seconds() {
+        let start = Instant::now();
+        let result = read_profile::<()>(|| Err(busy())).await;
+        assert!(
+            matches!(result, Err(ProfileSearchError::AccountView(e)) if e.publication_in_flight())
+        );
+        assert_eq!(start.elapsed(), Duration::from_secs(10));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn returns_other_errors_immediately() {
+        let start = Instant::now();
+        let result = read_profile::<()>(|| Err(ProfileSearchError::ProfileUnavailable)).await;
+        assert!(matches!(
+            result,
+            Err(ProfileSearchError::ProfileUnavailable)
+        ));
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+}
+
 /// Runs X1 and shows the words: everything the person's answer waits on.
 pub(crate) async fn begin_comparison(
     app: Arc<HubApp>,
@@ -200,9 +267,11 @@ pub(crate) async fn begin_comparison(
     device: Arc<DeviceKeyBundle>,
     now_ms: u64,
 ) -> Result<BegunPairingComparison, PairingComparisonError> {
-    let authored = match app
-        .profile_search()
-        .author_local_profile_card(&device, now_ms)
+    let authored = match read_profile(|| {
+        app.profile_search()
+            .author_local_profile_card(&device, now_ms)
+    })
+    .await
     {
         Ok(card) => Some(card.card),
         Err(ProfileSearchError::ProfileUnavailable) => None,
