@@ -79,6 +79,7 @@ impl HubApp {
             .lock()
             .map_err(|_| ContactAttemptError::Worker)?
             .clone();
+        let from_the_start = after.is_none();
         let account_endpoint = *endpoint.id().as_bytes();
         let receipt_state = Arc::clone(&resources);
         let receipt_device = Arc::clone(&device);
@@ -154,13 +155,21 @@ impl HubApp {
             .control_send_after
             .lock()
             .map_err(|_| ContactAttemptError::Worker)? = if selected.2 { selected.1 } else { None };
+        // A pass that went on behind the last send it took and met no other has only reached
+        // the end of the round: the sends before it may still be due, and the next pass starts
+        // over. Only a pass over the whole list says that none is.
+        let round_ended = !selected.2 && !from_the_start;
+        let sends_due = selected.2 || round_ended;
         // Only a change of whether sends are due is news for the routes: every route
         // invalidation reconciles the network and rearms parked Space dials, so one per pass
         // of a copy that keeps failing drove both every few seconds (tester log 2026-12-05).
-        if resources
-            .sends_due
-            .swap(selected.2, std::sync::atomic::Ordering::AcqRel)
-            != selected.2
+        // The reconcile wakes this pass again, so taking a round's end for "none due" closed
+        // the same loop: the whole network was reconciled every 4.7 s (tester log 2026-12-27).
+        if !round_ended
+            && resources
+                .sends_due
+                .swap(sends_due, std::sync::atomic::Ordering::AcqRel)
+                != sends_due
         {
             let _ = self.publish_state_invalidation(
                 account,
@@ -168,7 +177,7 @@ impl HubApp {
             );
         }
         let Some(source) = selected.0 else {
-            let retry = if selected.2 {
+            let retry = if sends_due {
                 Some(std::time::Duration::from_secs(5))
             } else {
                 selected

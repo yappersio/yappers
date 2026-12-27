@@ -360,6 +360,70 @@ async fn a_restart_during_the_grace_still_leaves_the_offline_devices_their_copy(
     endpoint.close().await;
 }
 
+/// 0.0.6: a friend's Mac reconciled its whole network every 4.7 s for 14 hours. A send that stays
+/// due is taken again round after round, and the end of each round counted as "none due": every
+/// change of that was told to the routes, whose reconcile woke the next pass.
+#[tokio::test]
+async fn a_send_that_stays_due_is_told_to_the_routes_once() {
+    use hub_store::mailbox::send_intent::CompactSend;
+    let fixture = FanOutFixture::new(101);
+    let account = fixture.local.root.account_id();
+    let endpoint = fixture.endpoint().await;
+    // A receipt without its body fails before any attempt could set a later time for it.
+    let id = hub_core::ids::DeliveryId::from_bytes([9; 16]);
+    let stuck = CompactSend::new(
+        SendKey {
+            account,
+            logical_id: id,
+            revision: 0,
+            kind: hub_core::mailbox::copy::InnerKind::RECEIPT,
+        },
+        fixture.peer.root.account_id(),
+        id,
+        hub_core::time::unix_now_ms_saturating(),
+        [3; 32],
+    )
+    .unwrap();
+    fixture
+        .app
+        .store()
+        .mailbox()
+        .insert_compact_send(&stuck)
+        .unwrap();
+
+    let resources = fixture.app.mailbox_resources.get(account).unwrap();
+    let mut events = fixture.app.subscribe_state_invalidations();
+    for _ in 0..5 {
+        let taken = fixture
+            .app
+            .complete_mailbox_sends(&endpoint, account, Arc::clone(&fixture.local.device))
+            .await;
+        assert!(taken.is_err(), "the round takes the stuck send");
+        assert!(resources.control_send_after.lock().unwrap().is_some());
+        let ended = fixture
+            .app
+            .complete_mailbox_sends(&endpoint, account, Arc::clone(&fixture.local.device))
+            .await;
+        assert_eq!(
+            ended.unwrap(),
+            Some(Duration::from_secs(5)),
+            "the round ended; the send is still due"
+        );
+        assert!(resources.control_send_after.lock().unwrap().is_none());
+    }
+    let mut told = 0;
+    while let Ok(event) = events.try_recv() {
+        told += usize::from(
+            event
+                .scopes
+                .as_slice()
+                .contains(&crate::StateInvalidationScope::NetworkRoutes),
+        );
+    }
+    assert_eq!(told, 1, "sends became due once");
+    endpoint.close().await;
+}
+
 /// Report A, the per-device memo: a device whose dial just failed is not dialed for the next
 /// packet, which leaves its mailbox copy at once; the device reaching this one ends that.
 #[tokio::test(start_paused = true)]
