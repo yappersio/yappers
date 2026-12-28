@@ -26,6 +26,8 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
   mobilePermissionFailed: "Bildirim ayarları okunamadı. Android ayarlarına bak.",
   mobilePermissionRequest: "Bildirimlere izin ver",
   mobileOpenSystemSettings: "Android ayarlarını aç",
+  mobileFullScreenCalls: "Aramaların kilit ekranında görünmesini sağlar",
+  mobileFullScreenAction: "Ayarları aç",
 
   mobileCallChannelName: "Gelen aramalar",
   mobileTransferChannel: "Dosya aktarımları",

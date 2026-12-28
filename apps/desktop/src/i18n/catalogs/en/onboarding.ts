@@ -30,6 +30,8 @@ export const onboardingMessages = {
   permissionMicrophoneHint: "For calls and voice rooms",
   permissionNotifications: "Notifications",
   permissionNotificationsHint: "For messages while Yappers is closed",
+  permissionFullScreen: "Calls on the locked screen",
+  permissionFullScreenHint: "Lets calls show on the locked screen",
   permissionAllow: "Allow",
   permissionAllowed: "Allowed",
   permissionOpenSettings: "Open Settings",

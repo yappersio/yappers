@@ -40,6 +40,8 @@ export const notificationsMessages = {
   mobilePermissionFailed: "Die Einstellungen für Systembenachrichtigungen konnten nicht gelesen werden. Prüfe die Android-Einstellungen.",
   mobilePermissionRequest: "Benachrichtigungen erlauben",
   mobileOpenSystemSettings: "Android-Einstellungen öffnen",
+  mobileFullScreenCalls: "Ermöglicht Anrufe auf dem Sperrbildschirm",
+  mobileFullScreenAction: "Einstellungen öffnen",
 
 
   iosOpenSystemSettings: "iOS-Einstellungen öffnen",

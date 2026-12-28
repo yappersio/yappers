@@ -27,6 +27,8 @@ export interface AndroidNotificationStatus {
   audibleChannelEnabled: boolean;
   silentChannelEnabled: boolean;
   canRequest: boolean;
+  /** Android 14+: false while full-screen call notices are not allowed. */
+  fullScreenIntentAllowed?: boolean;
 }
 interface NativeCopy {
   genericTitle: string;
@@ -75,7 +77,9 @@ function acceptStatus(value: unknown): AndroidNotificationStatus {
       "audibleChannelEnabled",
       "silentChannelEnabled",
       "canRequest",
-    ].every((key) => typeof (value as Record<string, unknown>)[key] === "boolean")
+    ].every((key) => typeof (value as Record<string, unknown>)[key] === "boolean") ||
+    ((value as Record<string, unknown>).fullScreenIntentAllowed !== undefined &&
+      typeof (value as Record<string, unknown>).fullScreenIntentAllowed !== "boolean")
   )
     throw new Error("notification_native_failed");
   status = value as AndroidNotificationStatus;
@@ -90,6 +94,14 @@ export async function requestNativeNotificationPermission() {
 }
 export async function openNativeNotificationSettings() {
   await requestAndroidNative("notifications.settings");
+}
+/** Android 14+: opens this app's full-screen notification permission page. */
+export async function openFullScreenIntentSettings() {
+  await requestAndroidNative("notifications.fullScreenSettings");
+}
+/** Whether Android is on 14+ and calls may not show on the locked screen yet. */
+export function fullScreenIntentMissing(status: AndroidNotificationStatus | null | undefined): boolean {
+  return status?.fullScreenIntentAllowed === false;
 }
 function acceptBackground(value: unknown): BackgroundConnectionStatus {
   if (

@@ -30,6 +30,8 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   permissionMicrophoneHint: "Aramalar ve sesli odalar için",
   permissionNotifications: "Bildirimler",
   permissionNotificationsHint: "Yappers kapalıyken gelen mesajlar için",
+  permissionFullScreen: "Kilit ekranında aramalar",
+  permissionFullScreenHint: "Aramaların kilit ekranında görünmesini sağlar",
   permissionAllow: "İzin ver",
   permissionAllowed: "İzin verildi",
   permissionOpenSettings: "Ayarları aç",

@@ -113,6 +113,13 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
           activity.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName))
           reply(ok(JSONObject()))
         }
+        "notifications.fullScreenSettings" -> {
+          if (Build.VERSION.SDK_INT >= 34) {
+            activity.startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT)
+              .setData(Uri.parse("package:${activity.packageName}")))
+          }
+          reply(ok(JSONObject()))
+        }
         "notifications.clear" -> { clear(); reply(ok(JSONObject())) }
         // The opt-in background connection (#3, m13): off by default, since FCM push wakes the app
         // like other messengers do. Only the Settings switch turns it on; the webview then starts it
@@ -185,8 +192,12 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     val audible = Build.VERSION.SDK_INT < 26 || native.getNotificationChannel(AUDIBLE)?.importance != NotificationManager.IMPORTANCE_NONE
     val silent = Build.VERSION.SDK_INT < 26 || native.getNotificationChannel(SILENT)?.importance != NotificationManager.IMPORTANCE_NONE
     val canRequest = Build.VERSION.SDK_INT >= 33 && !granted && (!storage.getBoolean("permissionAsked", false) || activity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS))
+    val fullScreenIntentAllowed = if (Build.VERSION.SDK_INT >= 34) {
+      activity.getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() ?: false
+    } else true
     return JSONObject().put("permissionGranted", granted).put("enabled", granted && manager.areNotificationsEnabled())
       .put("audibleChannelEnabled", audible).put("silentChannelEnabled", silent).put("canRequest", canRequest)
+      .put("fullScreenIntentAllowed", fullScreenIntentAllowed)
   }
 
   private fun requestPermission(reply: (JSONObject) -> Unit) {

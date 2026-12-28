@@ -42,6 +42,8 @@ export const notificationsMessages = {
   mobilePermissionFailed: "No se pudieron leer los ajustes de notificaciones del sistema. Prueba en los ajustes de Android.",
   mobilePermissionRequest: "Permitir notificaciones",
   mobileOpenSystemSettings: "Abrir ajustes de Android",
+  mobileFullScreenCalls: "Permite mostrar llamadas en la pantalla bloqueada",
+  mobileFullScreenAction: "Abrir ajustes",
 
 
   iosOpenSystemSettings: "Abrir ajustes de iOS",

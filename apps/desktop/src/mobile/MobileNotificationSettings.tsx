@@ -8,6 +8,7 @@ import "./MobileSettingsPage.css";
 import { backgroundConnectionStatus, followNativeNotificationStatus, nativeNotificationStatus, openBatteryOptimizationSettings,
   openNativeNotificationSettings, refreshNativeNotificationStatus, requestNativeNotificationPermission, setBackgroundConnection,
   type BackgroundConnectionStatus } from "./androidNotifications";
+import { FullScreenIntentOffer } from "./FullScreenIntentOffer";
 
 export function MobileNotificationSettings({ preferences, onUpdate }: { preferences: NotificationPreferences; onUpdate(patch: NotificationSettingsPatch): void }) {
   const { messages } = useI18n();
@@ -24,8 +25,17 @@ export function MobileNotificationSettings({ preferences, onUpdate }: { preferen
       void refreshNativeNotificationStatus().then(() => { if (live) setFailed(false); }, () => { if (live) setFailed(true); });
       void backgroundConnectionStatus().then((value) => { if (live) setBackground(value); }, () => undefined);
     };
-    refresh(); window.addEventListener("focus", refresh);
-    return () => { live = false; alive.current = false; window.removeEventListener("focus", refresh); };
+    const resumed = () => { if (document.visibilityState === "visible") refresh(); };
+    refresh();
+    window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", refresh);
+    document.addEventListener("visibilitychange", resumed);
+    return () => {
+      live = false; alive.current = false;
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", refresh);
+      document.removeEventListener("visibilitychange", resumed);
+    };
   }, []);
   async function enable() {
     if (busy) return;
@@ -47,6 +57,7 @@ export function MobileNotificationSettings({ preferences, onUpdate }: { preferen
       <p data-type="caption">{text.batteryOptimized}</p>
       <HubButton size="sm" variant="secondary" onClick={() => void openBatteryOptimizationSettings().catch(() => { if (alive.current) setFailed(true); })}>{text.batteryOptimizedAction}</HubButton>
     </div>}
+    <FullScreenIntentOffer status={status} onFailed={() => { if (alive.current) setFailed(true); }} />
     <p role="status" data-type="caption">{failed ? text.mobilePermissionFailed : status === null ? text.mobilePermissionLoading :
       status.enabled ? (status.audibleChannelEnabled && status.silentChannelEnabled ? text.mobilePermissionAllowed : text.mobileChannelBlocked) : text.mobilePermissionBlocked}</p>
     {status?.canRequest && <HubButton state={Boolean(busy) ? "busy" : "idle"} onClick={() => void enable()}>{text.mobilePermissionRequest}</HubButton>}
