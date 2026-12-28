@@ -2,10 +2,12 @@
 //! sounds with stable ids, available in every call. Their names are localised
 //! in the UI (`voice.soundboard.default.<key>`); the clips ship as Ogg Opus
 //! files in the app's resource folder, `soundboard/<key>.ogg` (bundled from
-//! `assets/soundboard/`), and are read
-//! and decoded once per process, then registered with each account's app
-//! (`HubApp::set_default_sound_clips`), which plays them. A clip that is
-//! missing or does not decode is unavailable; nothing is ever downloaded.
+//! `assets/soundboard/`), with a copy compiled into the binary for platforms
+//! whose resource directory is not a filesystem path (Android's `asset://`
+//! URI), and are read and decoded once per process, then registered with each
+//! account's app (`HubApp::set_default_sound_clips`), which plays them. A clip
+//! that is missing or does not decode is unavailable; nothing is ever
+//! downloaded.
 
 use std::{
     collections::BTreeMap,
@@ -51,6 +53,67 @@ const fn sound(id: u16, key: &'static str, emoji: &'static str) -> DefaultSound 
 
 /// The resource folder the clips ship in.
 const DEFAULT_PACK_DIRECTORY: &str = "soundboard";
+
+/// The shipped clips compiled into the binary, in [`DEFAULT_SOUNDS`] order. Android's resource
+/// directory is an `asset://` URI rather than a path, so the files cannot be read from there.
+const EMBEDDED_CLIPS: [&[u8]; 14] = [
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/soundboard/airhorn.ogg"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/soundboard/rimshot.ogg"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/soundboard/sadTrombone.ogg"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/soundboard/crickets.ogg"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/soundboard/recordScratch.ogg"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/soundboard/applause.ogg"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/soundboard/bonk.ogg"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/soundboard/bassDrop.ogg"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/soundboard/wow.ogg"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/soundboard/laughTrack.ogg"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/soundboard/ding.ogg"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/soundboard/failBuzzer.ogg"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/soundboard/drumroll.ogg"
+    )),
+    include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/assets/soundboard/crowdCheer.ogg"
+    )),
+];
 
 /// One default sound as the UI lists it: `duration_ms` is `None` and
 /// `available` false while its clip is not on this install.
@@ -100,17 +163,24 @@ pub(crate) fn default_pack(clips: &BTreeMap<u16, Arc<SoundClip>>) -> Vec<Default
         .collect()
 }
 
-/// Reads and decodes every default clip under `resource_dir`; a clip that is
-/// missing, over its byte bound or does not decode is left out.
+/// Reads and decodes every default clip under `resource_dir`, or the copy compiled into the
+/// binary when that directory is not a file-system directory (Android's resource directory is
+/// an `asset://` URI). A clip in an existing directory that does not decode is left out.
 fn load_clips(resource_dir: Option<&Path>) -> BTreeMap<u16, Arc<SoundClip>> {
-    let Some(directory) = resource_dir.map(|directory| directory.join(DEFAULT_PACK_DIRECTORY))
-    else {
-        return BTreeMap::new();
-    };
+    let directory = resource_dir
+        .map(|directory| directory.join(DEFAULT_PACK_DIRECTORY))
+        .filter(|directory| directory.is_dir());
     let mut clips = BTreeMap::new();
+    let Some(directory) = directory else {
+        for sound in &DEFAULT_SOUNDS {
+            if let Some(clip) = embedded_clip(sound.id) {
+                clips.insert(sound.id, Arc::new(clip));
+            }
+        }
+        return clips;
+    };
     for sound in &DEFAULT_SOUNDS {
-        let path = directory.join(format!("{}.ogg", sound.key));
-        match read_clip(&path) {
+        match read_clip(&directory.join(format!("{}.ogg", sound.key))) {
             Ok(Some(clip)) => {
                 clips.insert(sound.id, Arc::new(clip));
             }
@@ -121,6 +191,13 @@ fn load_clips(resource_dir: Option<&Path>) -> BTreeMap<u16, Arc<SoundClip>> {
         }
     }
     clips
+}
+
+/// One shipped clip decoded from the binary; `None` outside the pack or if it fails to decode.
+fn embedded_clip(id: u16) -> Option<SoundClip> {
+    let index = usize::from(id).checked_sub(1)?;
+    let bytes = *EMBEDDED_CLIPS.get(index)?;
+    decode_sound_clip(bytes).ok()
 }
 
 /// The clip at `path`, `None` when there is no such file.
@@ -177,14 +254,36 @@ mod tests {
     #[test]
     fn soundboard_default_pack_without_files_is_all_unavailable() {
         let directory = tempfile::tempdir().unwrap();
+        std::fs::create_dir(directory.path().join(DEFAULT_PACK_DIRECTORY)).unwrap();
         let clips = load_clips(Some(directory.path()));
         assert!(clips.is_empty());
-        assert!(load_clips(None).is_empty());
         let pack = serde_json::to_value(default_pack(&clips)).unwrap();
         for entry in pack.as_array().unwrap() {
             assert_eq!(entry["available"], false);
             assert!(entry["durationMs"].is_null());
         }
+    }
+
+    #[test]
+    fn soundboard_default_pack_uses_embedded_clips_without_a_resource_directory() {
+        for resource_dir in [None, Some(Path::new("asset://localhost/"))] {
+            let clips = load_clips(resource_dir);
+            assert_eq!(clips.len(), DEFAULT_SOUNDS.len());
+            let pack = serde_json::to_value(default_pack(&clips)).unwrap();
+            for entry in pack.as_array().unwrap() {
+                assert_eq!(entry["available"], true);
+                assert!(entry["durationMs"].is_u64());
+            }
+        }
+    }
+
+    #[test]
+    fn every_embedded_default_clip_decodes() {
+        for sound in &DEFAULT_SOUNDS {
+            assert!(embedded_clip(sound.id).is_some(), "{}", sound.key);
+        }
+        assert!(embedded_clip(0).is_none());
+        assert!(embedded_clip(15).is_none());
     }
 
     #[test]
