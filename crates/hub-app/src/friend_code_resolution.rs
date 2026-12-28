@@ -1,12 +1,20 @@
 //! Current lookup and invitations share root-verified discovery and complete
 //! latest authority acquisition. A live card is never a mailbox capability.
-use crate::{HubApp, ImportedHubCard, LocalDeviceNode, ResolvedShortCode, ShortCodeUseError};
+use crate::{
+    HubApp, ImportHubCardError, ImportedHubCard, LocalDeviceNode, ResolvedShortCode,
+    ShortCodeUseError,
+};
 use hub_core::{friend_code::FriendCode, friend_invite::FriendInvite, ids::AccountId};
 use hub_net::{
     IrohEndpoint,
     short_code_registry::{PkarrShortCodeRegistry, ShortCodeRegistry},
 };
+use hub_store::HubCardStoreError;
 use std::sync::Arc;
+
+/// How many times a direct card import reads and prepares again after another
+/// write changed the card between its prepare and commit.
+const DIRECT_IMPORT_ATTEMPTS: usize = 5;
 
 /// Complete verified live card imported from the account's current authority record.
 #[derive(Clone, Debug)]
@@ -93,7 +101,7 @@ pub async fn import_friend_invite_on_endpoint(
             hub_core::codec::decode_canonical_body::<hub_core::hub_card::HubCard>(bytes.as_slice())
                 .map_err(|_| ShortCodeUseError::TicketMalformed)?;
         let imported = if card.unsigned.inline_manifest_proof.is_some() {
-            app.import_hub_card(&card)
+            retry_prepared_import(|| app.import_hub_card(&card))
                 .map_err(FriendCodeResolutionError::DirectImport)?
         } else {
             tokio::time::timeout(
@@ -138,6 +146,24 @@ pub async fn import_friend_invite_on_endpoint(
     })
 }
 
+/// Reads and prepares again when another write changed the card before its
+/// prepared import committed, at most [`DIRECT_IMPORT_ATTEMPTS`] times.
+fn retry_prepared_import<T>(
+    mut import: impl FnMut() -> Result<T, ImportHubCardError>,
+) -> Result<T, ImportHubCardError> {
+    let mut attempts = 1;
+    loop {
+        match import() {
+            Err(ImportHubCardError::Store(HubCardStoreError::PreparedStateChanged))
+                if attempts < DIRECT_IMPORT_ATTEMPTS =>
+            {
+                attempts += 1;
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Lookup and complete authority failures remain distinct from accepted friendship.
 #[derive(Debug, thiserror::Error)]
 pub enum FriendCodeResolutionError {
@@ -166,5 +192,60 @@ impl From<ShortCodeUseError> for FriendCodeResolutionError {
             ShortCodeUseError::NotFound => Self::NotFound,
             error => Self::Lookup(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_prepared_import_retries_five_times_after_a_concurrent_change() {
+        let mut attempts = 0;
+        let result = retry_prepared_import(|| {
+            attempts += 1;
+            if attempts < DIRECT_IMPORT_ATTEMPTS {
+                Err(ImportHubCardError::Store(
+                    HubCardStoreError::PreparedStateChanged,
+                ))
+            } else {
+                Ok(attempts)
+            }
+        });
+        assert_eq!(result.unwrap(), DIRECT_IMPORT_ATTEMPTS);
+        assert_eq!(attempts, DIRECT_IMPORT_ATTEMPTS);
+
+        let mut attempts = 0;
+        let result = retry_prepared_import::<()>(|| {
+            attempts += 1;
+            Err(ImportHubCardError::Store(
+                HubCardStoreError::PreparedStateChanged,
+            ))
+        });
+        assert!(matches!(
+            result,
+            Err(ImportHubCardError::Store(
+                HubCardStoreError::PreparedStateChanged
+            ))
+        ));
+        assert_eq!(attempts, DIRECT_IMPORT_ATTEMPTS, "no more than five tries");
+    }
+
+    #[test]
+    fn a_prepared_import_does_not_retry_another_error() {
+        let mut attempts = 0;
+        let result = retry_prepared_import::<()>(|| {
+            attempts += 1;
+            Err(ImportHubCardError::Store(
+                HubCardStoreError::AuthorityMismatch,
+            ))
+        });
+        assert!(matches!(
+            result,
+            Err(ImportHubCardError::Store(
+                HubCardStoreError::AuthorityMismatch
+            ))
+        ));
+        assert_eq!(attempts, 1);
     }
 }
