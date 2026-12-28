@@ -9,17 +9,21 @@
 //!
 //! Each attempt lists the devices first. A selected device the system no
 //! longer lists gives way to the system default of its direction until it
-//! is listed again ([`DeviceState::Fallback`]); devices that do not open at
-//! all leave the media without them ([`DeviceState::Lost`]) and are tried
-//! again, each try the same fresh listing and open a person's Try again
-//! makes. Retries pause [`FIRST_RETRY`] at first and twice as long each
-//! time, up to [`MAX_RETRY`] ([`RetrySchedule`]); the system's own word that
-//! its devices changed (`devices_changed`, and on Windows the device watch
-//! the backend runs for the keeper's lifetime) tries again at once. Streams
-//! that faulted after running [`STABLE_RUN`] reopen at once, as a changed
-//! system default does. Selecting other devices, or the same ones again (Try
-//! again), goes through the same task, so a switch that fails never stops the
-//! media either.
+//! is listed again ([`DeviceState::Fallback`]); a selected set that faults
+//! twice before running [`STABLE_RUN`] also gives way to the default, and is
+//! tried again only when the person selects again or the system's devices
+//! change. Devices that do not open at all leave the media without them
+//! ([`DeviceState::Lost`]) and are tried again, each try the same fresh
+//! listing and open a person's Try again makes. Retries pause
+//! [`FIRST_RETRY`] at first and twice as long each time, up to [`MAX_RETRY`]
+//! ([`RetrySchedule`]); the system's own word that its devices changed
+//! (`devices_changed`, and on Windows the device watch the backend runs for
+//! the keeper's lifetime) tries again at once. The retry pause and the
+//! outage start over when a run lasts [`STABLE_RUN`], not when it opens, and
+//! streams that faulted after running [`STABLE_RUN`] reopen at once, as a
+//! changed system default does. Selecting other devices, or the same ones
+//! again (Try again), goes through the same task, so a switch that fails
+//! never stops the media either.
 //!
 //! 0.0.1 report (2026-12): a call's devices failed as a bare `Failed`, and the
 //! log never said when they came back. Every failure is logged with what the
@@ -167,6 +171,9 @@ impl KeptDevices {
             next: None,
             outage: None,
             announced: false,
+            selection_faults: 0,
+            failed_listing: None,
+            stable_at: None,
             _watch: watch,
         };
         keeper.attempt().await;
@@ -232,6 +239,12 @@ struct Keeper {
     outage: Option<Outage>,
     /// Whether the devices running was logged once.
     announced: bool,
+    /// How many runs of the selected devices faulted before [`STABLE_RUN`].
+    selection_faults: u8,
+    /// What the system listed when the selected devices failed for good.
+    failed_listing: Option<VoiceAudioDevices>,
+    /// When the running streams reach [`STABLE_RUN`].
+    stable_at: Option<Instant>,
     /// The system's device watch, for as long as the keeper runs.
     _watch: Option<Box<dyn Send>>,
 }
@@ -249,26 +262,33 @@ struct Running {
     /// Taken once it answered, so it is never polled again.
     fault: Option<oneshot::Receiver<VoiceAudioFailure>>,
     opened_at: Instant,
+    /// Whether these are the selected devices, not the default in their place.
+    selected: bool,
 }
 
 impl Keeper {
     async fn run(mut self, mut commands: mpsc::UnboundedReceiver<Command>) {
         loop {
             let next = self.next;
+            let stable = self.stable_at;
             tokio::select! {
                 biased;
                 command = commands.recv() => match command {
                     Some(Command::Select(devices, answer)) => {
                         self.chosen = devices;
                         self.retry.reset();
+                        self.selection_faults = 0;
                         self.stop_streams().await;
                         self.attempt().await;
                         let _ = answer.send(*self.state.borrow());
                     }
                     Some(Command::DevicesChanged) => {
-                        if *self.state.borrow() != DeviceState::Ready {
+                        if *self.state.borrow() != DeviceState::Ready
+                            && !self.failed_listing_stands().await
+                        {
                             tracing::debug!("voice audio: the system's devices changed; trying now");
                             self.retry.reset();
+                            self.selection_faults = 0;
                             self.retry_due().await;
                         }
                     }
@@ -277,6 +297,7 @@ impl Keeper {
                 () = self.handle.stopped() => break,
                 failure = next_fault(&mut self.running) => self.faulted(failure).await,
                 () = until(next) => self.retry_due().await,
+                () = until(stable) => self.confirmed_stable(),
             }
         }
         self.stop_streams().await;
@@ -288,13 +309,78 @@ impl Keeper {
             .running
             .as_ref()
             .is_some_and(|running| running.opened_at.elapsed() >= STABLE_RUN);
-        self.stop_streams().await;
+        let selected = self.chosen != VoiceDeviceSelection::default()
+            && self
+                .running
+                .as_ref()
+                .is_some_and(|running| running.selected);
         if stable {
             tracing::info!(%failure, "voice audio: the devices stopped; reopening");
-            self.retry.reset();
+            self.confirmed_stable();
+            self.stop_streams().await;
             self.attempt().await;
-        } else {
-            self.lost(failure);
+            return;
+        }
+        self.stop_streams().await;
+        if selected {
+            self.selection_faults = self.selection_faults.saturating_add(1);
+            if self.selection_failed() {
+                tracing::warn!(
+                    %failure,
+                    "voice audio: the selected devices failed twice; opening the default"
+                );
+                self.attempt().await;
+                return;
+            }
+        }
+        self.lost(failure);
+    }
+
+    /// Whether the selected devices failed twice before a stable run and wait
+    /// for a new selection or a system device change.
+    fn selection_failed(&self) -> bool {
+        self.chosen != VoiceDeviceSelection::default() && self.selection_faults >= 2
+    }
+
+    /// Whether the selected devices failed for good and the system still lists what it did then.
+    /// Opening and closing streams makes a phone report a change of its own, which must not start
+    /// the failed devices over.
+    async fn failed_listing_stands(&mut self) -> bool {
+        if !self.selection_failed() || self.running.is_none() {
+            return false;
+        }
+        let Some(voice) = self.voice.upgrade() else {
+            return false;
+        };
+        let listed = voice.listed_devices().await;
+        listed.is_some() && listed == self.failed_listing
+    }
+
+    /// The running devices lasted [`STABLE_RUN`]: the retry pause and the
+    /// outage start over and a stable selection's short faults are forgotten.
+    fn confirmed_stable(&mut self) {
+        self.stable_at = None;
+        self.retry.reset();
+        if self.next.is_some() {
+            self.next = Some(Instant::now() + self.retry.next_pause());
+        }
+        if self.chosen != VoiceDeviceSelection::default()
+            && self
+                .running
+                .as_ref()
+                .is_some_and(|running| running.selected)
+        {
+            self.selection_faults = 0;
+        }
+        if let Some(outage) = self.outage.take() {
+            let state = *self.state.borrow();
+            tracing::info!(
+                state = state.code(),
+                down_ms = millis(outage.since.elapsed()),
+                tries = outage.tries,
+                last_failure = %outage.failure,
+                "voice audio: devices open again after an outage"
+            );
         }
     }
 
@@ -304,6 +390,9 @@ impl Keeper {
         self.next = None;
         if self.running.is_none() {
             self.attempt().await;
+            return;
+        }
+        if self.selection_failed() {
             return;
         }
         let Some(voice) = self.voice.upgrade() else {
@@ -337,7 +426,12 @@ impl Keeper {
             return;
         }
         let listed = voice.listed_devices().await;
-        let present = present_selection(&self.chosen, listed.as_ref());
+        let present = if self.selection_failed() {
+            self.failed_listing.clone_from(&listed);
+            VoiceDeviceSelection::default()
+        } else {
+            present_selection(&self.chosen, listed.as_ref())
+        };
         let mut candidates = vec![present];
         if candidates[0] != VoiceDeviceSelection::default() {
             candidates.push(VoiceDeviceSelection::default());
@@ -351,20 +445,25 @@ impl Keeper {
             {
                 Ok(streams) => {
                     let microphone = streams.has_microphone();
+                    let selected = selection == self.chosen;
+                    let opened_at = Instant::now();
                     self.running = Some(Running {
                         streams,
                         fault: Some(faults),
-                        opened_at: Instant::now(),
+                        opened_at,
+                        selected,
                     });
+                    self.stable_at = Some(opened_at + STABLE_RUN);
                     if !microphone {
                         self.set_state(DeviceState::NoMicrophone);
                         self.schedule();
-                    } else if selection == self.chosen {
-                        self.retry.reset();
+                    } else if selected {
                         self.set_state(DeviceState::Ready);
                     } else {
                         self.set_state(DeviceState::Fallback);
-                        self.schedule();
+                        if !self.selection_failed() {
+                            self.schedule();
+                        }
                     }
                     return;
                 }
@@ -412,6 +511,7 @@ impl Keeper {
 
     async fn stop_streams(&mut self) {
         if let Some(running) = self.running.take() {
+            self.stable_at = None;
             let _ = shutdown_streams(running.streams).await;
         }
     }
@@ -422,17 +522,6 @@ impl Keeper {
     }
 
     fn set_state(&mut self, state: DeviceState) {
-        if !matches!(state, DeviceState::Lost(_))
-            && let Some(outage) = self.outage.take()
-        {
-            tracing::info!(
-                state = state.code(),
-                down_ms = millis(outage.since.elapsed()),
-                tries = outage.tries,
-                last_failure = %outage.failure,
-                "voice audio: devices open again after an outage"
-            );
-        }
         let was = *self.state.borrow();
         let first = !self.announced && !matches!(state, DeviceState::Lost(_));
         if first {
@@ -443,7 +532,7 @@ impl Keeper {
         }
         match state {
             DeviceState::Fallback => {
-                tracing::warn!("voice audio: a selected device is missing; using the default");
+                tracing::warn!("voice audio: a selected device is unavailable; using the default");
             }
             DeviceState::NoMicrophone => {
                 tracing::warn!("voice audio: no microphone; the call is heard, this device silent");

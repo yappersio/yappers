@@ -970,11 +970,11 @@ impl DesktopState {
         let changed = media.devices != devices;
         media.devices = devices.clone();
         // Selecting the same devices is the explicit Try again: devices that do not run on the
-        // media are opened anew, from a fresh listing, at once.
-        let retry = media
-            .attached
-            .as_ref()
-            .is_none_or(|attached| attached.devices.state().needs_retry());
+        // media, or stand on the default after failing, are opened anew from a fresh listing.
+        let retry = media.attached.as_ref().is_none_or(|attached| {
+            let state = attached.devices.state();
+            state.needs_retry() || matches!(state, DeviceState::Fallback)
+        });
         if changed || retry {
             self.voice.reopen(&mut media).await;
         }
@@ -2372,6 +2372,101 @@ mod tests {
         assert_eq!(audio.live_streams(), 1);
         assert!(Arc::ptr_eq(&media, &audio.media()));
         assert!(share_is_live(&state));
+    }
+
+    /// A chosen selection that faults twice before STABLE_RUN opens the default and stays there
+    /// until the person selects again or the system's devices change.
+    #[tokio::test]
+    async fn a_selection_that_faults_twice_before_stable_falls_back_until_selected_or_changed() {
+        let (_directory, state, audio) = voice_state().await;
+        let (space_id, lounge, _, _) = voice_space(&state).await;
+        state
+            .scoped_voice_select_devices(Some("mic-2".to_owned()), None)
+            .await
+            .unwrap();
+        state.scoped_voice_join(space_id, lounge).await.unwrap();
+        assert_eq!(
+            audio.opened().last().unwrap().input_device_id.as_deref(),
+            Some("mic-2")
+        );
+
+        audio.lose_device();
+        eventually("the first short fault tries the selection again", || {
+            audio.opened().len() == 2 && audio.live_streams() == 1
+        })
+        .await;
+        assert_eq!(
+            audio.opened().last().unwrap().input_device_id.as_deref(),
+            Some("mic-2")
+        );
+        voice_state_until(&state, |voice| voice["deviceState"] == "ready").await;
+
+        audio.lose_device();
+        let fallback = voice_state_until(&state, |voice| voice["deviceState"] == "fallback").await;
+        assert_eq!(fallback["inputDeviceId"], "mic-2", "the selection stays");
+        assert_eq!(
+            audio.opened().last(),
+            Some(&VoiceDeviceSelection::default()),
+            "the system default stands in after the second short fault"
+        );
+        assert_eq!(audio.live_streams(), 1);
+        let opened = audio.opened().len();
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(
+            audio.opened().len(),
+            opened,
+            "the failed selection is not tried again on its own"
+        );
+        assert_eq!(
+            json(state.scoped_voice_state().await.unwrap())["deviceState"],
+            "fallback"
+        );
+
+        audio.devices_changed();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            audio.opened().len(),
+            opened,
+            "a change that lists the same devices is no reason to try again"
+        );
+
+        audio.unplug("speakers");
+        audio.devices_changed();
+        voice_state_until(&state, |voice| {
+            voice["deviceState"] == "ready" && voice["inputDeviceId"] == "mic-2"
+        })
+        .await;
+        assert_eq!(
+            audio.opened().last().unwrap().input_device_id.as_deref(),
+            Some("mic-2"),
+            "a system device change tries the selection again"
+        );
+
+        audio.lose_device();
+        eventually("the selection reopens after the device change", || {
+            audio.opened().len() == opened + 2 && audio.live_streams() == 1
+        })
+        .await;
+        voice_state_until(&state, |voice| voice["deviceState"] == "ready").await;
+        audio.lose_device();
+        let fallback = voice_state_until(&state, |voice| voice["deviceState"] == "fallback").await;
+        assert_eq!(fallback["inputDeviceId"], "mic-2");
+        assert_eq!(
+            audio.opened().last(),
+            Some(&VoiceDeviceSelection::default())
+        );
+
+        state
+            .scoped_voice_select_devices(Some("mic-2".to_owned()), None)
+            .await
+            .unwrap();
+        let ready = json(state.scoped_voice_state().await.unwrap());
+        assert_eq!(ready["deviceState"], "ready");
+        assert_eq!(
+            audio.opened().last().unwrap().input_device_id.as_deref(),
+            Some("mic-2"),
+            "selecting the devices again tries them once more"
+        );
     }
 
     /// While no device opens, the retries pause longer and longer: nothing

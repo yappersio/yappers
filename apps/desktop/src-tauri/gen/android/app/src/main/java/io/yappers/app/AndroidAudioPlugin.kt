@@ -200,7 +200,7 @@ class AndroidAudioPlugin(private val activity: Activity) : Plugin(activity) {
   private fun stopService(key:Long){if(serviceOwned)AndroidVoiceService.stopIfCurrent(key);serviceActive=false;serviceOwned=false}
   private fun callAction(key:Long,action:Int){
     if(key!=sessionKey||key<=0)return
-    if(action==0){endingSession=true;val pending=serviceInvoke;serviceInvoke=null;if(pending!=null)result(pending,"device_unavailable");stopService(key);releaseFocus();streams.values.forEach{it.requestStop()}}
+    if(action==0){endingSession=true;val pending=serviceInvoke;serviceInvoke=null;if(pending!=null)result(pending,"device_unavailable");stopService(key);releaseFocus();runIo{streams.values.forEach{it.requestStop()}}}
     nativeAction(key,action)
   }
   @Command fun sessionEnded(invoke: Invoke) = activity.runOnUiThread {
@@ -257,7 +257,7 @@ class AndroidAudioPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
-  private fun pauseHost() { foreground = false;if(!serviceActive){releaseFocus();streams.values.forEach { it.requestStop() }}else publish() }
+  private fun pauseHost() { foreground = false;if(!serviceActive){releaseFocus();runIo{streams.values.forEach { it.requestStop() }}}else publish() }
   private fun stopHost() { pauseHost();cancelPermissionRequest();if(!serviceActive&&kind!="microphone_test"&&sessionKey>0)callAction(sessionKey,0) }
   private fun cancelPermissionRequest() {
     val pending = grantedInvoke ?: permissionInvoke
@@ -277,6 +277,9 @@ class AndroidAudioPlugin(private val activity: Activity) : Plugin(activity) {
     ioWorker.shutdown()
   }
 
+  private fun runIo(operation:()->Unit){
+    try {ioWorker.execute{operation()}}catch(_:java.util.concurrent.RejectedExecutionException){}
+  }
   private fun runIo(invoke:Invoke, operation:()->Unit){
     try {ioWorker.execute{operation()}}catch(_:java.util.concurrent.RejectedExecutionException){result(invoke,"device_unavailable")}
   }
@@ -303,7 +306,6 @@ class AndroidAudioPlugin(private val activity: Activity) : Plugin(activity) {
   }
   @Command fun stopStreams(invoke: Invoke) {
     val args = invoke.parseArgs(AudioStreamArgs::class.java)
-    streams[args.id]?.requestStop()
     runIo(invoke) { streams.remove(args.id)?.close(); activity.runOnUiThread{if(args.sessionKey==sessionKey)refreshNotification()}; result(invoke, "granted") }
   }
   @Command fun route(invoke: Invoke) = activity.runOnUiThread {

@@ -1,4 +1,7 @@
-use cpal::traits::{DeviceTrait, HostTrait};
+use cpal::{
+    DeviceType, InterfaceType,
+    traits::{DeviceTrait, HostTrait},
+};
 
 /// The one device the iPhone lists: its voice-processing route, which only a
 /// call or the microphone test opens (the app's own `ios_audio`).
@@ -75,7 +78,12 @@ impl AudioDeviceCatalog {
             .map_err(|_| AudioDeviceCatalogError::Enumeration)?
             .filter_map(|device| {
                 let id = device.id().ok()?.to_string();
-                let name = device.description().ok()?.name().to_owned();
+                let description = device.description().ok()?;
+                #[cfg(target_os = "android")]
+                if !android_call_device(description.device_type(), description.interface_type()) {
+                    return None;
+                }
+                let name = description.name().to_owned();
                 Some(AudioDeviceInfo {
                     supports_input: device.supports_input(),
                     supports_output: device.supports_output(),
@@ -89,6 +97,34 @@ impl AudioDeviceCatalog {
         devices.sort_by(|left, right| left.id.cmp(&right.id));
         devices.dedup_by(|left, right| left.id == right.id);
         Ok(Self { devices })
+    }
+}
+
+/// Whether an Android audio device is a microphone or output a call can use.
+/// Tuners, remote submixes and virtual devices are out; cpal names most
+/// call devices by type, and the ones it leaves `Unknown` (USB, A2DP,
+/// line, HDMI and network audio) keep their interface. Telephony, echo
+/// references and buses have neither a usable type nor interface.
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+fn android_call_device(device_type: DeviceType, interface_type: InterfaceType) -> bool {
+    match device_type {
+        DeviceType::Speaker
+        | DeviceType::Microphone
+        | DeviceType::Headphones
+        | DeviceType::Headset
+        | DeviceType::Earpiece
+        | DeviceType::Handset
+        | DeviceType::HearingAid
+        | DeviceType::Dock => true,
+        DeviceType::Tuner | DeviceType::Virtual => false,
+        _ => matches!(
+            interface_type,
+            InterfaceType::Usb
+                | InterfaceType::Bluetooth
+                | InterfaceType::Line
+                | InterfaceType::Hdmi
+                | InterfaceType::Network
+        ),
     }
 }
 
@@ -156,7 +192,30 @@ pub enum AudioDeviceCatalogError {
 
 #[cfg(test)]
 mod tests {
-    use super::is_loopback_input;
+    use super::{android_call_device, is_loopback_input};
+    use cpal::{DeviceType, InterfaceType};
+
+    #[test]
+    fn android_call_devices_leave_out_tuners_virtual_telephony_and_echo_reference() {
+        for (device_type, interface_type, usable) in [
+            (DeviceType::Microphone, InterfaceType::BuiltIn, true),
+            (DeviceType::Speaker, InterfaceType::BuiltIn, true),
+            (DeviceType::Headset, InterfaceType::Bluetooth, true),
+            (DeviceType::Headphones, InterfaceType::Unknown, true),
+            (DeviceType::Earpiece, InterfaceType::BuiltIn, true),
+            (DeviceType::Unknown, InterfaceType::Usb, true),
+            (DeviceType::Unknown, InterfaceType::Bluetooth, true),
+            (DeviceType::Tuner, InterfaceType::Unknown, false),
+            (DeviceType::Virtual, InterfaceType::Virtual, false),
+            (DeviceType::Unknown, InterfaceType::Unknown, false),
+        ] {
+            assert_eq!(
+                android_call_device(device_type, interface_type),
+                usable,
+                "{device_type:?} {interface_type:?}"
+            );
+        }
+    }
 
     #[test]
     fn loopback_inputs_are_told_from_microphones() {

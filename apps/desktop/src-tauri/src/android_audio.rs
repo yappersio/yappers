@@ -16,6 +16,7 @@ use std::sync::{
 };
 use tauri::tao::platform::android::prelude::{
     GlobalRef, JNIEnv, JObject,
+    jni::objects::JString,
     jni::sys::{JNI_FALSE, JNI_TRUE, jboolean},
 };
 use tauri::{
@@ -240,11 +241,17 @@ pub extern "system" fn Java_io_yappers_app_AndroidVoiceEngine_nativePlayback(
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_yappers_app_AndroidVoiceEngine_nativeFault(
-    _: JNIEnv<'_>,
+    mut env: JNIEnv<'_>,
     _: JObject<'_>,
     id: tauri::tao::platform::android::prelude::jni::sys::jlong,
     code: tauri::tao::platform::android::prelude::jni::sys::jint,
+    reason: JString<'_>,
 ) {
+    let reason = env
+        .get_string(&reason)
+        .map(String::from)
+        .unwrap_or_default();
+    tracing::warn!(code, reason = %reason, "android voice: stream fault");
     STREAMS.with(id as u64, |io| {
         io.report_fault(AudioStreamFault::from_native_code(code));
     });

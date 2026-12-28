@@ -43,7 +43,7 @@ internal class AndroidVoiceEngine(private val id: Long, audio: AudioManager, inp
       device(outputId, AudioManager.GET_DEVICES_OUTPUTS)?.let { check(track.setPreferredDevice(it)) }
       if (aecAvailable) { try { aec = AcousticEchoCanceler.create(record.audioSessionId); aec?.enabled = true } catch (_: Exception) { aec?.release(); aec=null } }
       Log.i("HubVoiceAudio", "capture preset=VOICE_COMMUNICATION usage=VOICE_COMMUNICATION session=${record.audioSessionId} aecAvailable=$aecAvailable aecEnabled=$aecEnabled")
-    } catch (error: Throwable) { aec?.release(); if (::record.isInitialized) record.release(); if (::track.isInitialized) track.release(); throw error }
+    } catch (error: Throwable) { aec?.release(); if (::record.isInitialized) record.release(); if (::track.isInitialized) track.release(); reportFault("open", null, error); throw error }
   }
   // Instrumentation uses these exact constructed devices without Rust callbacks or raw PCM export.
   internal fun communicationConfiguration(): IntArray = intArrayOf(record.audioSource,track.audioAttributes.usage,record.audioSessionId)
@@ -75,19 +75,36 @@ internal class AndroidVoiceEngine(private val id: Long, audio: AudioManager, inp
 
   private external fun nativeCapture(id: Long, samples: ShortArray, count: Int)
   private external fun nativePlayback(id: Long, samples: ShortArray)
-  private external fun nativeFault(id: Long, code: Int)
+  private external fun nativeFault(id: Long, code: Int, reason: String)
   /** Codes of hub-audio-platform's one fault table: 4 permission denied, 3 device unavailable. */
   private fun faultCode(error: Throwable): Int = if (error is SecurityException) 4 else 3
+  private fun deviceType(device: AudioDeviceInfo?): Int = try { device?.type ?: 0 } catch (_: Exception) { 0 }
+  private fun faultReason(direction: String, value: Int?, error: Throwable): String {
+    val input = deviceType(try { record.routedDevice } catch (_: Exception) { null })
+    val output = deviceType(try { track.routedDevice } catch (_: Exception) { null })
+    return buildString {
+      append(direction)
+      if (value != null && value <= 0) append(" value=").append(value)
+      append(" error=").append(error.javaClass.simpleName)
+      append(" input_type=").append(input)
+      append(" output_type=").append(output)
+    }
+  }
+  private fun reportFault(direction: String, value: Int?, error: Throwable) {
+    try { nativeFault(id, faultCode(error), faultReason(direction, value, error)) }
+    catch (_: Throwable) { Log.e("HubVoiceAudio", "Native fault callback unavailable") }
+  }
   fun outputDevice(): AudioDeviceInfo? = track.routedDevice
   fun start(capture: Boolean = true) {
     check(!closed.get())
     if (!running.compareAndSet(false, true)) return
     try { track.play(); if (capture) setCapture(true) }
-    catch (error: Exception) { requestStop(); throw error }
+    catch (error: Exception) { reportFault("start", null, error); requestStop(); throw error }
     outputThread = Thread({
       val samples = ShortArray(960)
-      try { while (running.get()) { nativePlayback(id, samples); var at = 0; while (at < samples.size && running.get()) { val count = track.write(samples, at, samples.size - at, AudioTrack.WRITE_BLOCKING); if (count <= 0) throw IllegalStateException("Playback stopped"); at += count } } }
-      catch (error: Throwable) { if (running.getAndSet(false)) { requestStop(); try { nativeFault(id, faultCode(error)) } catch (_: LinkageError) { Log.e("HubVoiceAudio", "Native playback callback unavailable") } } }
+      var lastWrite: Int? = null
+      try { while (running.get()) { nativePlayback(id, samples); var at = 0; while (at < samples.size && running.get()) { val count = track.write(samples, at, samples.size - at, AudioTrack.WRITE_BLOCKING); lastWrite = count; if (count <= 0) throw IllegalStateException("Playback stopped"); at += count } } }
+      catch (error: Throwable) { if (running.getAndSet(false)) { reportFault("playback write", lastWrite, error); requestStop() } }
     }, "hub-android-playback").also { it.start() }
   }
   /** Serialized by the plugin IO executor; old capture thread is joined before unmuting. */
@@ -101,8 +118,9 @@ internal class AndroidVoiceEngine(private val id: Long, audio: AudioManager, inp
     record.startRecording(); check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING); capturing.set(true)
     inputThread = Thread({
       val samples = ShortArray(960)
-      try { while (running.get() && capturing.get()) { val count = record.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING); if (count < 0 && capturing.get()) throw IllegalStateException("Capture stopped"); if (count > 0 && running.get() && capturing.get()) nativeCapture(id, samples, count) } }
-      catch (error: Throwable) { if (capturing.get() && running.getAndSet(false)) { requestStop(); try { nativeFault(id, faultCode(error)) } catch (_: LinkageError) { Log.e("HubVoiceAudio", "Native capture callback unavailable") } } }
+      var lastRead: Int? = null
+      try { while (running.get() && capturing.get()) { val count = record.read(samples, 0, samples.size, AudioRecord.READ_BLOCKING); lastRead = count; if (count < 0 && capturing.get()) throw IllegalStateException("Capture stopped"); if (count > 0 && running.get() && capturing.get()) nativeCapture(id, samples, count) } }
+      catch (error: Throwable) { if (capturing.get() && running.getAndSet(false)) { reportFault("capture read", lastRead, error); requestStop() } }
     }, "hub-android-capture").also { it.start() }
   }
   fun requestStop() {
