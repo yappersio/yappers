@@ -220,6 +220,8 @@ export interface MediaRegistryDependencies {
 
 /** How long a hidden stage keeps the video going before the sharer is asked to stop sending it. */
 export const HIDDEN_PAUSE_MS = 10_000;
+/** How long a new watch waits for its first picture before taking the retry path. */
+export const FIRST_PICTURE_TIMEOUT_MS = 10_000;
 /** How long a notice stays at least; it goes at the next keyframe after that. */
 export const NOTICE_MIN_MS = 1_500;
 /** How long a notice stays at most while frames arrive. */
@@ -322,6 +324,7 @@ interface Entry {
   holds: number;
   attempt: number;
   hiddenTimer: number | null;
+  firstPictureTimer: number | null;
   endedTimer: number | null;
   stageTimer: number | null;
   retryTimer: number | null;
@@ -419,6 +422,10 @@ export function createMediaRegistry(
     entry.hiddenTimer = clearTimer(entry.hiddenTimer);
   };
 
+  const clearFirstPicture = (entry: Entry) => {
+    entry.firstPictureTimer = clearTimer(entry.firstPictureTimer);
+  };
+
   const clearRetry = (entry: Entry) => {
     entry.retryTimer = clearTimer(entry.retryTimer);
     entry.finishWait?.();
@@ -474,6 +481,7 @@ export function createMediaRegistry(
     draws.watchEnded(entry.state.key);
     controls.watchEnded(entry.state.key);
     clearHidden(entry);
+    clearFirstPicture(entry);
     stopStats(entry);
     entry.noticeTimer = clearTimer(entry.noticeTimer);
     const handle = entry.handle;
@@ -517,6 +525,14 @@ export function createMediaRegistry(
 
   const syncAllVideo = () => {
     for (const entry of entries.values()) syncVideo(entry);
+  };
+
+  /** The page's visibility can change while the system froze its events; read it again. */
+  const refreshWindowVisibility = () => {
+    const visible = dependencies.windowVisible();
+    if (visible === windowVisible) return;
+    windowVisible = visible;
+    syncAllVideo();
   };
 
   const watchWindow = () => {
@@ -759,6 +775,7 @@ export function createMediaRegistry(
     const tick = async () => {
       entry.freezeTimer = null;
       if (attempt !== entry.attempt || entry.state.phase === "idle") return;
+      refreshWindowVisibility();
       await checkFreeze(entry, attempt);
       if (attempt !== entry.attempt || entry.handle === null) return;
       entry.freezeTimer = dependencies.setTimeout(() => void tick(), FREEZE_TICK_MS);
@@ -785,6 +802,7 @@ export function createMediaRegistry(
     },
     onSize: (size) => {
       if (attempt !== entry.attempt) return;
+      clearFirstPicture(entry);
       entry.healthy = true;
       if (entry.fullDelay !== null) entry.fullDelay = null;
       // A fallback canvas takes the old picture's place at its first drawn frame.
@@ -1070,6 +1088,19 @@ export function createMediaRegistry(
       entry.keyframeAskedAt = null;
       watchFreezes(entry, attempt);
       syncVideo(entry);
+      clearFirstPicture(entry);
+      const firstPicture = () => {
+        entry.firstPictureTimer = null;
+        if (attempt !== entry.attempt || entry.state.phase === "idle" || entry.state.playing) return;
+        // Nobody looks, so no picture was asked for: the wait starts over.
+        if (!windowVisible || entry.holds === 0 || !entry.state.video) {
+          entry.firstPictureTimer = dependencies.setTimeout(firstPicture, FIRST_PICTURE_TIMEOUT_MS);
+          return;
+        }
+        trouble(entry, "watch-no-picture", "timeout");
+        endEntry(entry, "link_lost");
+      };
+      entry.firstPictureTimer = dependencies.setTimeout(firstPicture, FIRST_PICTURE_TIMEOUT_MS);
       return { ok: true };
     } catch (error) {
       reportPageMediaError("decoder", error);
@@ -1159,6 +1190,7 @@ export function createMediaRegistry(
       holds: 0,
       attempt: 0,
       hiddenTimer: null,
+      firstPictureTimer: null,
       endedTimer: null,
       stageTimer: null,
       retryTimer: null,
@@ -1219,6 +1251,7 @@ export function createMediaRegistry(
     },
     async want(key, ask, options) {
       void options;
+      refreshWindowVisibility();
       const entry = entryFor(key);
       if (ask === null) {
         await stopEntry(entry);
@@ -1270,6 +1303,7 @@ export function createMediaRegistry(
       return entries.get(key)?.canvas ?? null;
     },
     holdStage(key) {
+      refreshWindowVisibility();
       const entry = entryFor(key);
       entry.holds += 1;
       syncVideo(entry);

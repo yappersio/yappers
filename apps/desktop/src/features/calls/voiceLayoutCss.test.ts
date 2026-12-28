@@ -68,6 +68,29 @@ describe("a watched screen's control bar in a narrow tile", () => {
   });
 });
 
+describe("a phone camera picture's place", () => {
+  it("fills the one-to-one stage above the chat and covers the whole canvas", () => {
+    expect(media).toContain(".call-surface[data-mobile][data-one-to-one]");
+    expect(media).toMatch(/data-one-to-one[\s\S]*?data-size="big"[\s\S]*?object-fit:cover/);
+    expect(media).toMatch(/data-one-to-one[\s\S]*?object-position:center/);
+  });
+
+  it("contains a portrait camera on desktop and a landscape one in full view", () => {
+    expect(media).toMatch(
+      /:root:not\(\[data-mobile-runtime\]\) \.call-tile\[data-kind="camera"\]\[data-orientation="portrait"\][\s\S]*?object-fit:contain/);
+    expect(media).toMatch(
+      /data-size="large"[\s\S]*?data-orientation="landscape"[\s\S]*?object-fit:contain/);
+    expect(media).toMatch(/@media \(orientation: portrait\)[\s\S]*?data-orientation="portrait"[\s\S]*?object-fit:cover/);
+  });
+
+  it("gives the small own picture a portrait shape, clear controls and name, and lifts the bar", () => {
+    expect(media).toMatch(/data-size="small"\]\[data-orientation="portrait"\][\s\S]*?aspect-ratio:9 \/ 16/);
+    expect(skin).toMatch(/data-size="small"\]\[data-orientation="portrait"\][\s\S]*?aspect-ratio:\s*9 \/ 16/);
+    expect(media).toMatch(/data-size="small"\]\s*>\s*\.call-tile-controls[\s\S]*?inset-block-start/);
+    expect(media).toMatch(/\.hub-scope-call-stage\.hub-part-bar\[data-mobile\][\s\S]*?inset-block-end:calc\(var\(--hub-mobile-safe-bottom/);
+  });
+});
+
 describe("a mute or deafen badge on a voice card", () => {
   it("never covers more than about half of a small avatar", () => {
     const badge = rule(scoped, ".hub-scope-voice-tile.hub-part-badge");

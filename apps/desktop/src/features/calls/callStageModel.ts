@@ -52,11 +52,22 @@ export interface StageMedia {
   phase: "idle" | "starting" | "watching";
   info: StreamInfo | null;
   playing: boolean;
+  size?: { width: number; height: number } | null;
   notice: "reconnecting" | "catching_up" | null;
   video: boolean;
   ended: { reason: string; seq: number } | null;
   session: number;
   canvasVersion: number;
+}
+
+/** Which way a camera picture stands: a phone's upright camera is portrait. */
+export type CameraOrientation = "portrait" | "landscape";
+
+export function orientationOf(
+  size: { width: number; height: number } | null | undefined,
+): CameraOrientation | null {
+  if (size === null || size === undefined || size.width <= 0 || size.height <= 0) return null;
+  return size.height > size.width ? "portrait" : "landscape";
 }
 
 export interface CallTile {
@@ -85,6 +96,8 @@ export interface CallTile {
   media: string | null;
   /** A camera on another page: kept for the page count, never drawn. */
   offPage: boolean;
+  /** The camera picture's orientation when known, for how it fills or fits its tile. */
+  orientation?: CameraOrientation | null;
 }
 
 export interface CallStageInput {
@@ -105,6 +118,8 @@ export interface CallStageInput {
   pages: number;
   /** The call shows as the strip over its chat, not the large stage. */
   strip?: boolean;
+  /** This device's camera orientation when known. */
+  ownCameraOrientation?: CameraOrientation | null;
 }
 
 export interface CallStageLayout {
@@ -201,14 +216,14 @@ export function callStageTiles(input: CallStageInput): CallTile[] {
           id: "self:camera", kind: "camera", key: null, peer: null, personKey: person.key, accountId: person.accountId,
           name: person.name, screen: false, state: "own-camera", session: 0, canvasVersion: 0,
           pinned: input.pinned === "self:camera", focused: false, sound: false, alternate: false,
-          media: null, offPage: false,
+          media: null, offPage: false, orientation: input.ownCameraOrientation ?? null,
         });
       } else {
         tiles.push({
           id: "self:camera", kind: "camera", key: null, peer: null, personKey: person.key, accountId: person.accountId,
           name: person.name, screen: false, state: "camera-off", session: 0, canvasVersion: 0,
           pinned: false, focused: false, sound: false, alternate: false, media: null,
-          offPage: false,
+          offPage: false, orientation: input.ownCameraOrientation ?? null,
         });
       }
     } else {
@@ -216,13 +231,17 @@ export function callStageTiles(input: CallStageInput): CallTile[] {
       const media = input.media.get(key);
       const offPage = cameraStream !== undefined && input.visibleCameras.size > 0 &&
         !input.visibleCameras.has(key);
+      const mainEncoding = cameraStream?.info.encodings[0];
+      const orientation = orientationOf(media?.size ??
+        (mainEncoding === undefined ? null
+          : { width: mainEncoding.width, height: mainEncoding.height }));
       tiles.push({
         id: key, kind: "camera", key: cameraStream === undefined ? null : key, peer,
         personKey: person.key, accountId: person.accountId, name: person.name, screen: false,
         state: cameraTileState(media, cameraStream !== undefined),
         session: media?.session ?? 0, canvasVersion: media?.canvasVersion ?? 0,
         pinned: input.pinned === key, focused: false, sound: false, alternate: false,
-        media: key, offPage,
+        media: key, offPage, orientation,
       });
     }
     if (own && input.ownScreen) {

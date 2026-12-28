@@ -49,6 +49,8 @@ interface Dependencies {
   text(): MessageCatalog["screenShare"];
   notify(notice: ScreenShareNotice): void;
   device(): "desktop" | "phone";
+  /** Where the page's camera ask decisions go; console.info in production. */
+  log?(message: string): void;
 }
 
 interface StageHold { requestKey: string; host: StageHost }
@@ -96,6 +98,9 @@ export function createCallMediaRuntime(deps: Dependencies = {
     return () => { listeners.delete(listener); };
   };
   const capture = createCallCameraCapture(deps, subscribe);
+  const log = deps.log ?? ((message: string) => console.info(message));
+  const announcedCameras = new Set<string>();
+  const cameraAsks = new Map<string, string>();
 
   const askKey = (encoding: number, maxTemporal: number, maxHeight: number) =>
     `${encoding}:${maxTemporal}:${maxHeight}`;
@@ -202,6 +207,35 @@ export function createCallMediaRuntime(deps: Dependencies = {
     }
   };
 
+  const noteCameraAsks = (current: CallMediaSession | null,
+    wants: ReadonlySet<string>) => {
+    if (current === null) return;
+    for (const stream of current.streams) {
+      if (stream.track !== "camera") continue;
+      const peer = mediaPeerKey(stream.sharer);
+      const tag = `${peer}:${stream.info.generation}`;
+      if (!announcedCameras.has(tag)) {
+        announcedCameras.add(tag);
+        log(`media: a peer's camera was announced peer=${peer} generation=${stream.info.generation}`);
+      }
+      let state: string;
+      if (wants.has(peer)) state = "asked";
+      else if (!visible) state = "window-hidden";
+      else if (!current.ready || !current.current()) state = "call-not-ready";
+      else if (!primaryHost(current.requestKey)) state = "stage-hidden";
+      else if (hostState(current.requestKey, "classic") !== "primary") state = "stage-secondary";
+      else if (!current.participants.some(person => mediaPeerKey(person) === peer)) {
+        state = "not-participant";
+      } else if (!tiles.some(tile => tile.track === "camera" &&
+        mediaPeerKey(tile.peer) === peer)) state = "no-visible-tile";
+      else state = "not-selected";
+      if (cameraAsks.get(peer) === state) continue;
+      cameraAsks.set(peer, state);
+      if (state === "asked") log(`media: page asked for camera peer=${peer}`);
+      else log(`media: page did not ask for camera peer=${peer} reason=${state}`);
+    }
+  };
+
   const sync = () => {
     const mine = ++revision;
     const current = session;
@@ -211,6 +245,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
     const shown = current !== null && visible && current.ready && current.current() && primary;
     const device = deps.device();
     if (!shown || current === null) {
+      noteCameraAsks(current, new Set());
       applyWants({
         wants: [], page: 0, pages: 1, screen: watched, mainCount: 0,
       }, true);
@@ -241,6 +276,9 @@ export function createCallMediaRuntime(deps: Dependencies = {
     for (const want of selection.wants) {
       if (!health.has(want.key)) health.set(want.key, initialHealth());
     }
+    noteCameraAsks(current, new Set(selection.wants
+      .filter(want => want.track === "camera")
+      .map(want => mediaPeerKey(want.peer))));
     applyWants(selection, false);
     snapshot = {
       primary: host === "primary",

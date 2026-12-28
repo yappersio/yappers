@@ -171,6 +171,19 @@ it("stops every subscription when the stage goes or the window hides", async () 
   f.lease.release();
 });
 
+it("asks a camera announced while hidden once the page is visible again", async () => {
+  const f = fixture();
+  f.runtime.setTiles([{ peer: AIKO, track: "camera", height: 480 }]);
+  f.runtime.setVisible(false);
+  f.lease.update({ ...f.session, streams: [camera(AIKO)] });
+  await settle();
+  expect(f.wants.some(({ key, ask }) => key === "1:d:camera" && ask !== null)).toBe(false);
+  f.runtime.setVisible(true);
+  await settle();
+  expect(f.wants.some(({ key, ask }) => key === "1:d:camera" && ask !== null)).toBe(true);
+  f.lease.release();
+});
+
 it("gives the Canvas panel the call's one picture host and makes the classic view secondary", () => {
   const f = fixture();
   expect(f.runtime.hostState("account:request", "classic")).toBe("primary");

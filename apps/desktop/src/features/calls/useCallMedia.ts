@@ -89,8 +89,12 @@ export function useCallMediaBinding(
     const releases = [screenShareStore.subscribe(media.update),
       currentSessions.subscribe(media.update)];
     document.addEventListener("visibilitychange", media.update);
+    window.addEventListener("focus", media.update);
+    window.addEventListener("pageshow", media.update);
     return () => {
       document.removeEventListener("visibilitychange", media.update);
+      window.removeEventListener("focus", media.update);
+      window.removeEventListener("pageshow", media.update);
       releases.forEach(release => release()); media.stop(); binding.current = null;
     };
   }, [bind, enabled]);

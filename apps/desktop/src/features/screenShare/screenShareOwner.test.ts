@@ -132,6 +132,32 @@ describe("the screen share owner", () => {
     expect(unlisten).toHaveBeenCalledOnce();
   });
 
+  it("reads the host state again on resume without undoing a newer event", async () => {
+    const store = createScreenShareStore();
+    let onChanged: (state: ScreenShareState) => void = () => {};
+    const answers: Array<(state: ScreenShareState) => void> = [];
+    const owner = createScreenShareOwner({
+      store,
+      readState: () => new Promise((resolve) => answers.push(resolve)),
+      listen: (handler) => {
+        onChanged = handler;
+        return Promise.resolve(() => undefined);
+      },
+      stopOrphans: () => Promise.resolve(),
+      endAll: () => undefined,
+    });
+    owner.start();
+    await flush();
+    answers[0]?.(NO_SCREEN_SHARE);
+    await flush();
+    owner.refresh();
+    expect(answers).toHaveLength(2);
+    onChanged(announced(AIKO));
+    answers[1]?.(NO_SCREEN_SHARE);
+    await flush();
+    expect(store.getState().state.streams.map((stream) => stream.sharer)).toEqual([AIKO]);
+  });
+
   it("goes on when the orphans cannot be stopped", async () => {
     const world = setup();
     (world.dependencies.stopOrphans as ReturnType<typeof vi.fn>).mockRejectedValueOnce({

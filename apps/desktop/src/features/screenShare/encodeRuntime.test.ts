@@ -447,6 +447,59 @@ describe("a new source", () => {
   });
 });
 
+describe("camera shape from the frame", () => {
+  it("takes a camera's shape from a portrait frame under a landscape configured size", async () => {
+    const h = harness();
+    const capture = h.start([main({ size: { width: 640, height: 360 } }), low()]);
+    await capture.feed(new FakeFrame(0, 360, 640));
+    expect(h.encoder(0).configs.at(-1)).toMatchObject({ width: 360, height: 640 });
+    expect(h.encoder(1).configs.at(-1)).toMatchObject({ width: 180, height: 320 });
+    expect(h.encoder(0).encoded[0]?.frame).toMatchObject({ displayWidth: 360, displayHeight: 640 });
+    const lowFrame = h.encoder(1).encoded[0]?.frame as FakeScaledFrame;
+    expect(lowFrame.canvas).toBeInstanceOf(FakeCanvas);
+    const canvas = lowFrame.canvas as FakeCanvas;
+    expect(canvas.fills).toEqual([]);
+    expect(canvas.drawn[0]).toMatchObject({ x: 0, y: 0, width: 180, height: 320 });
+  });
+
+  it("takes a landscape frame's shape under a portrait configured size", async () => {
+    const h = harness();
+    const capture = h.start([main({ size: { width: 360, height: 640 } }), low()]);
+    await capture.feed(new FakeFrame(0, 640, 360));
+    expect(h.encoder(0).configs.at(-1)).toMatchObject({ width: 640, height: 360 });
+    expect(h.encoder(1).configs.at(-1)).toMatchObject({ width: 320, height: 180 });
+  });
+
+  it("turns for a stable new shape and skips a single odd frame", async () => {
+    const h = harness();
+    const capture = h.start([main({ size: { width: 640, height: 360 } }), low()]);
+    await capture.feed(new FakeFrame(0, 360, 640));
+    const mainConfigs = h.encoder(0).configs.length;
+    // One landscape frame is not a turn yet.
+    await capture.feed(new FakeFrame(33_333, 640, 360));
+    expect(h.encoder(0).configs).toHaveLength(mainConfigs);
+    await capture.feed(new FakeFrame(66_666, 360, 640));
+    expect(h.encoder(0).configs).toHaveLength(mainConfigs);
+    // Two stable landscape frames turn both encodings, with a keyframe.
+    await capture.feed(new FakeFrame(99_999, 640, 360));
+    expect(h.encoder(0).configs.at(-1)).toMatchObject({ width: 360, height: 640 });
+    await capture.feed(new FakeFrame(133_332, 640, 360));
+    expect(h.encoder(0).configs.at(-1)).toMatchObject({ width: 640, height: 360 });
+    expect(h.encoder(1).configs.at(-1)).toMatchObject({ width: 320, height: 180 });
+    expect(h.encoder(0).encoded.at(-1)?.options).toEqual({ keyFrame: true });
+  });
+
+  it("never leaves bars on a cover-scaled camera frame", async () => {
+    const h = harness();
+    const capture = h.start([low({ size: { width: 320, height: 180 } })]);
+    await capture.feed(new FakeFrame(0, 360, 640));
+    const lowFrame = h.encoder().encoded[0]?.frame as FakeScaledFrame;
+    const canvas = lowFrame.canvas as FakeCanvas;
+    expect(canvas.fills).toEqual([]);
+    expect(canvas.drawn[0]).toMatchObject({ x: 0, y: 0, width: 180, height: 320 });
+  });
+});
+
 describe("scaling", () => {
   it("scales the low encoding with the canvas path and logs it once", async () => {
     const h = harness();

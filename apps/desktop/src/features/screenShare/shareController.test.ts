@@ -161,6 +161,8 @@ function fakeEncoder(workerTrackProcessor = false) {
     bind: (bound: EncodeHandlers) => void (handlers = bound),
     emit: (frame: EncodedBatch) => handlers.onBatch(frame),
     fail: (message = "encoder lost") => handlers.onError(message),
+    resize: (encoding: number, size: { width: number; height: number }) =>
+      handlers.onResize?.(encoding, size),
   };
 }
 
@@ -1466,6 +1468,23 @@ describe("the camera", () => {
       scale: true,
       keyframeIntervalMs: 3_000,
     });
+  });
+
+  it("moves the stream and its plans to the shape the encoder took from the frames", async () => {
+    const h = harness({ caps: cameraCaps(), track: "camera", publishesCameraLow: true, dual: true });
+    const track = new FakeTrack({ width: 360, height: 640 }, { width: 640, height: 360 });
+    const started = h.controller.start({ capabilities: h.caps });
+    await tick();
+    h.pick.answers.at(-1)?.resolve(new FakeStream(track));
+    expect(await started).toEqual({ ok: true });
+    const encoder = h.encoder();
+    encoder.resize(1, { width: 180, height: 320 });
+    encoder.resize(0, { width: 360, height: 640 });
+    await tick();
+    expect(h.handle.update).toHaveBeenCalledWith(expect.objectContaining({
+      stream: expect.objectContaining({ width: 360, height: 640 }),
+    }));
+    expect(h.controller.getState().encoding).toMatchObject({ width: 360, height: 640 });
   });
 
   it("publishes main only at 360p30 when the device cannot run two encoders", async () => {

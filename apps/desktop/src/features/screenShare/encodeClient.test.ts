@@ -111,6 +111,15 @@ describe("the encode client", () => {
     client.stop();
   });
 
+  it("hands on a camera encoding's new shape", () => {
+    const { worker, reply } = fakeWorker();
+    const handlers = { onBatch: vi.fn(), onError: vi.fn(), onResize: vi.fn() };
+    createEncodeClient(handlers, () => worker, false);
+    reply({ type: "resize", encoding: 0, size: { width: 360, height: 640 } });
+    expect(handlers.onResize).toHaveBeenCalledExactlyOnceWith(0, { width: 360, height: 640 });
+    expect(handlers.onBatch).not.toHaveBeenCalled();
+  });
+
   it("hands on the batches the worker posts, and its failures", () => {
     const { worker, reply } = fakeWorker();
     const handlers = { onBatch: vi.fn(), onError: vi.fn() };

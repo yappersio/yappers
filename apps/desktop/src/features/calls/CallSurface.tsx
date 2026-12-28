@@ -13,7 +13,7 @@ import { CallAudioNotice } from "./CallAudioNotice";
 import { setCallLarge, useCallLarge } from "./callPresentation";
 import {
   CALL_AUDIO_TILE_ASPECT, CALL_STRIP_TILE, CALL_STRIP_TWO_ROW_MIN_PLACE, CALL_TILE_ASPECT, callGridFit,
-  callGridTileSize, callStageLayout, callStageTiles, callStripFit, stripColumnCount, tileFlipKey,
+  callGridTileSize, callStageLayout, callStageTiles, callStripFit, orientationOf, stripColumnCount, tileFlipKey,
   tileHasPicture,
   type CallStageInput, type StagePerson,
 } from "./callStageModel";
@@ -23,7 +23,7 @@ import {
   useMediaVersion, useShareState,
 } from "../screenShare/useScreenShare";
 import { useAnnouncedStreams } from "../screenShare/screenShareStore";
-import { screenOn } from "../screenShare/publishers";
+import { cameraPublisher, screenOn } from "../screenShare/publishers";
 import { useCamera } from "./cameraHooks";
 import { mediaRegistry } from "../screenShare/watchController";
 import { useDmCallSpeakers } from "../messages/calls/useDmCallSpeakers";
@@ -145,6 +145,8 @@ function CallStage({ model, compact, strip, escapeDisabled, onPicture, secondary
   useEffect(() => { setSwapped(false); }, [state.kind, model.key]);
   const streams = useAnnouncedStreams();
   const camera = useCamera();
+  const cameraShare = useShareState(cameraPublisher);
+  const ownCameraOrientation = orientationOf(cameraShare.encoding);
   const share = useShareState();
   const mobile = isMobileRuntime();
   const dm = useDmCallSpeakers(model.scope.kind === "dm" ? model.scope.callId : "");
@@ -178,8 +180,9 @@ function CallStage({ model, compact, strip, escapeDisabled, onPicture, secondary
     page: state.page,
     pages: state.pages,
     strip,
-  }), [people, streams, media, camera.on, ownScreen, state.watchedScreen, state.pinned,
-    state.cameras, mobile, state.page, state.pages, strip]);
+    ownCameraOrientation,
+  }), [people, streams, media, camera.on, ownCameraOrientation, ownScreen,
+    state.watchedScreen, state.pinned, state.cameras, mobile, state.page, state.pages, strip]);
   const tiles = useMemo(() => callStageTiles(input), [input]);
   const layout = useMemo(() => callStageLayout(input, tiles), [input, tiles]);
   const surface = useRef<HTMLDivElement | null>(null);
@@ -512,7 +515,7 @@ type PipCorner = "tl" | "tr" | "bl" | "br";
 function PipDrag({ surface, pipKey, onTap }: {
   surface: React.RefObject<HTMLDivElement | null>; pipKey: string; onTap(): void;
 }) {
-  const corner = useRef<PipCorner>("br");
+  const corner = useRef<PipCorner>("tr");
   const tap = useRef(onTap);
   tap.current = onTap;
   useLayoutEffect(() => {
@@ -532,7 +535,8 @@ function PipDrag({ surface, pipKey, onTap }: {
     const root = stage.closest<HTMLElement>(".call-expansion-inner");
     // Only the large stage's floating bar covers the picture; the strip's bar sits under it.
     const bar = root?.querySelector<HTMLElement>("[data-part='bar'][data-floating]");
-    const bottom = 2 * margin + (bar?.offsetHeight ?? 0);
+    const label = stage.querySelector<HTMLElement>("[data-size='big'] > .call-tile-label");
+    const bottom = 2 * margin + (bar?.offsetHeight ?? 0) + (label?.offsetHeight ?? 0);
     const bounds = () => {
       const width = stage.clientWidth, height = stage.clientHeight;
       const pipWidth = pip.offsetWidth, pipHeight = pip.offsetHeight;

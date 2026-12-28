@@ -12,6 +12,7 @@
 //     A chosen camera that is gone opens the default one, and the person is told.
 
 import { reportPageMediaError } from "../../bridge/screenShareBridge";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import type { PresetCapability } from "./capabilityProbe";
 import { fitSize, type Size } from "./screenSharePresets";
@@ -131,10 +132,15 @@ export function cameraCapture(dependencies: CameraCaptureDependencies): CaptureS
       return openAt(facing, { width: preset.maxWidth, height: preset.maxHeight }, preset.frameRate);
     },
     async constrain(track: MediaStreamTrack, cap: Size, fps: number): Promise<Size> {
+      // A phone reads both sides along its sensor, which lies wide, and turns the frames itself:
+      // an upright cap made it cut a wide strip out of the upright picture.
+      const asked = isMobileRuntime()
+        ? { width: Math.max(cap.width, cap.height), height: Math.min(cap.width, cap.height) }
+        : cap;
       await track
         .applyConstraints({
-          width: { ideal: cap.width, max: cap.width },
-          height: { ideal: cap.height, max: cap.height },
+          width: { ideal: asked.width, max: asked.width },
+          height: { ideal: asked.height, max: asked.height },
           frameRate: { max: fps },
         })
         .catch(() => undefined);

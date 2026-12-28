@@ -160,6 +160,7 @@ export function WatchedScreenStage({ peer, name, onStopWatching }: {
     alternate: false,
     media: key,
     offPage: false,
+    orientation: null,
   };
   return <ul className="call-one-grid call-watched-stage" data-call-roster="">
     <CallTileView tile={tile} size="big" onPin={() => undefined}

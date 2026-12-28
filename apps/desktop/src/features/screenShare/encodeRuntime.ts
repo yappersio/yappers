@@ -41,7 +41,9 @@ import {
   type MediaTrack,
 } from "../../bridge/screenShareFrame";
 
-import { encoderConfig, type EncoderChoice, type Size } from "./screenSharePresets";
+import {
+  cameraSizeForFrame, encoderConfig, type EncoderChoice, type Size,
+} from "./screenSharePresets";
 
 export interface EncodeEncoding {
   /** `0` main, `1` a camera's low one. */
@@ -115,6 +117,7 @@ export interface EncodeEncodingStats {
 }
 
 export type EncodeResponse =
+  | { type: "resize"; encoding: number; size: Size }
   | {
       type: "chunks";
       /** One M4 frame batch: every chunk since the previous post, transferred once. */
@@ -157,6 +160,8 @@ export const IDLE_FULL_RATE_MS = 1_000;
 export const IDLE_REPEAT_MS = 1_000;
 /** How many records one posted batch may carry: the bridge's push bound. */
 const MAX_BATCH_RECORDS = 4;
+/** A changed camera shape must repeat on this many frames before the encoder turns. */
+export const CAMERA_SHAPE_STABLE_FRAMES = 2;
 
 interface EncodingState {
   id: number;
@@ -177,6 +182,11 @@ interface EncodingState {
   lastEncodedAt: number | null;
   /** Whether the newest captured frame still waits for this encoding's next slot. */
   waiting: boolean;
+  /** Camera shape seen but not yet stable on consecutive frames. */
+  shapeCandidate: Size | null;
+  shapeStreak: number;
+  /** Whether any frame was encoded yet; the first frame takes its shape at once. */
+  encodedOnce: boolean;
   /** The pacing timer: the waiting frame's slot, or the next repeat. */
   paceTimer: number | null;
   /** Added to a source timestamp to get the timestamp the viewers see. */
@@ -369,7 +379,7 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
   };
 
   /** `frame` upright at `state.size`, drawn through the canvas when it is not already. */
-  const fitted = (state: EncodingState, frame: VideoFrame): VideoFrame => {
+  const fitted = (state: EncodingState, frame: VideoFrame, camera: boolean): VideoFrame => {
     if (
       !turned(frame) &&
       frame.displayWidth === state.size.width &&
@@ -394,11 +404,30 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
       scope.log?.(
         state.scale
           ? `camera low: canvas scaling ${wanted}`
-          : `screen fallback: canvas scaling ${wanted}`,
+          : camera
+            ? `camera: canvas scaling ${wanted}`
+            : `screen fallback: canvas scaling ${wanted}`,
       );
     }
-    // Preserve the picture's aspect ratio inside the rectangle instead of stretching its pixels.
     const { context, canvas } = state.scaler;
+    if (camera) {
+      // A camera picture fills its frame: no bars, crop the overflow instead.
+      const scale = Math.max(
+        state.size.width / frame.displayWidth,
+        state.size.height / frame.displayHeight,
+      );
+      const width = frame.displayWidth * scale;
+      const height = frame.displayHeight * scale;
+      context.drawImage(
+        frame,
+        (state.size.width - width) / 2,
+        (state.size.height - height) / 2,
+        width,
+        height,
+      );
+      return new scope.VideoFrame(canvas, { timestamp: frame.timestamp });
+    }
+    // A screen keeps its whole picture, fitted with its aspect ratio inside the rectangle.
     const scale = Math.min(
       state.size.width / frame.displayWidth,
       state.size.height / frame.displayHeight,
@@ -409,6 +438,44 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
     context.fillRect(0, 0, state.size.width, state.size.height);
     context.drawImage(frame, (state.size.width - width) / 2, (state.size.height - height) / 2, width, height);
     return new scope.VideoFrame(canvas, { timestamp: frame.timestamp });
+  };
+
+  const sameSize = (left: Size, right: Size) =>
+    left.width === right.width && left.height === right.height;
+
+  const applyCameraShape = (state: EncodingState, size: Size) => {
+    state.size = size;
+    state.shapeCandidate = null;
+    state.shapeStreak = 0;
+    state.forceKeyframe = true;
+    configure(state);
+    scope.postMessage({ type: "resize", encoding: state.id, size });
+  };
+
+  const shapeCameraState = (state: EncodingState, frame: VideoFrame) => {
+    if (track !== "camera") return;
+    const wanted = cameraSizeForFrame(
+      { width: frame.displayWidth, height: frame.displayHeight },
+      state.size,
+    );
+    if (sameSize(wanted, state.size)) {
+      state.shapeCandidate = null;
+      state.shapeStreak = 0;
+      return;
+    }
+    if (!state.encodedOnce) {
+      applyCameraShape(state, wanted);
+      return;
+    }
+    if (state.shapeCandidate !== null && sameSize(state.shapeCandidate, wanted)) {
+      state.shapeStreak += 1;
+    } else {
+      state.shapeCandidate = wanted;
+      state.shapeStreak = 1;
+    }
+    if (state.shapeStreak >= CAMERA_SHAPE_STABLE_FRAMES) {
+      applyCameraShape(state, wanted);
+    }
   };
 
   const onFrame = (frame: VideoFrame) => {
@@ -431,6 +498,7 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
       const offered = state.offered;
       state.offered += 1;
       state.waiting = false;
+      shapeCameraState(state, frame);
       if (state.every > 1 && offered % state.every !== 0) continue;
       if (state.encoder.state !== "configured") continue;
       const wait = waitUs(state, frame.timestamp);
@@ -461,7 +529,7 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
     state.waiting = false;
     const clone =
       timestamp === frame.timestamp ? frame.clone() : new scope.VideoFrame(frame, { timestamp });
-    const input = fitted(state, clone);
+    const input = fitted(state, clone, track === "camera");
     try {
       const keyFrame =
         state.forceKeyframe ||
@@ -474,6 +542,7 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
       if (repeat) state.repeated += 1;
       state.submitted.set(input.timestamp, scope.now());
       state.encoder.encode(input, keyFrame ? { keyFrame: true } : undefined);
+      state.encodedOnce = true;
     } finally {
       if (input !== clone) input.close();
       clone.close();
@@ -574,6 +643,10 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
       }
     }
     clearPending(state);
+    if (sizeChanged) {
+      state.shapeCandidate = null;
+      state.shapeStreak = 0;
+    }
     state.size = next.size;
     state.fps = next.fps;
     state.bitrateBps = next.bitrateBps;
@@ -612,6 +685,9 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
               lastKept: null,
               lastEncodedAt: null,
               waiting: false,
+              shapeCandidate: null,
+              shapeStreak: 0,
+              encodedOnce: false,
               paceTimer: null,
               timeOffset: 0,
               lastOutput: null,
@@ -661,6 +737,9 @@ export function createEncodeRuntime(scope: EncodeScope): EncodeRuntime {
             state.lastKept = null;
             state.lastEncodedAt = null;
             state.waiting = false;
+            state.shapeCandidate = null;
+            state.shapeStreak = 0;
+            state.encodedOnce = false;
             state.offered = 0;
           }
           rebase = true;

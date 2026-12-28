@@ -1189,6 +1189,18 @@ impl ShareHub {
                 if !self.stream_allowed(from) {
                     return;
                 }
+                if track.is_camera()
+                    && self
+                        .announced
+                        .get(&(from, track))
+                        .is_none_or(|old| old.generation != info.generation)
+                {
+                    tracing::info!(
+                        peer = super::log::short_peer(from),
+                        generation = info.generation,
+                        "media: a peer's camera was announced"
+                    );
+                }
                 self.announced.insert((from, track), info.clone());
                 let _ = self.with_subscription((from, track), |hub| {
                     hub.viewer_info(track, info);

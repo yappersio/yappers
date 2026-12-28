@@ -70,6 +70,8 @@ function harness(options: {
   const canvases: Array<{ remove: ReturnType<typeof vi.fn> }> = [];
   let error: string | null = options.subscribeError ?? null;
   let live = options.live ?? true;
+  let visible = true;
+  let visibilityListener: (() => void) | null = null;
   /** What the host says of every watch: whether the sharer went past it, and where it is placed. */
   const host: { behind: boolean; depth: number | null; error: string | null } =
     { behind: false, depth: 1, error: null };
@@ -141,8 +143,11 @@ function harness(options: {
     isSharerLive: async () => live,
     onCallChange: () => () => undefined,
     callKey: () => "call:1",
-    windowVisible: () => true,
-    onWindowVisibility: () => () => undefined,
+    windowVisible: () => visible,
+    onWindowVisibility: (listener) => {
+      visibilityListener = listener;
+      return () => { if (visibilityListener === listener) visibilityListener = null; };
+    },
     errorCode: (value) => (value as { code?: string }).code ?? "unknown",
     reportStats: async (line) => void stats.push(line),
     reportTrouble: async (name, code) => void troubles.push(`${name} ${code}`),
@@ -168,6 +173,10 @@ function harness(options: {
     },
     failNext(code: string | null) { error = code; },
     setLive(next: boolean) { live = next; },
+    setWindowVisible(next: boolean, notify = true) {
+      visible = next;
+      if (notify) visibilityListener?.();
+    },
     now: () => now,
   };
 }
@@ -241,6 +250,7 @@ describe("the subscription registry", () => {
     const subscription = await start(h, CAMERA);
     subscription.handlers.onInfo(info());
     const first = h.registry.holdStage(CAMERA);
+    h.decoders.at(-1)!.hooks.onSize({ width: 1_280, height: 720 });
     h.advance(10_000);
     expect(subscription.wants).toEqual([]);
     first();
@@ -248,6 +258,37 @@ describe("the subscription registry", () => {
     expect(subscription.wants.at(-1)).toEqual({ ...ASK, encoding: null });
     h.registry.holdStage(CAMERA);
     expect(subscription.wants.at(-1)).toEqual(ASK);
+  });
+
+  it("resumes a watch when the window became visible without its event", async () => {
+    const h = harness();
+    const subscription = await start(h, CAMERA);
+    subscription.handlers.onInfo(info());
+    h.registry.holdStage(CAMERA);
+    h.setWindowVisible(false, false);
+    h.advance(500);
+    await settle();
+    h.advance(10_000);
+    await settle();
+    expect(subscription.wants.at(-1)).toEqual({ ...ASK, encoding: null });
+    h.setWindowVisible(true, false);
+    h.advance(500);
+    expect(subscription.wants.at(-1)).toEqual(ASK);
+    expect(h.registry.getState(CAMERA).video).toBe(true);
+  });
+
+  it("takes the retry path when a watch draws no picture within ten seconds", async () => {
+    const h = harness();
+    const subscription = await start(h, CAMERA);
+    h.registry.holdStage(CAMERA);
+    subscription.handlers.onInfo(info());
+    await run(h, 9_900);
+    expect(h.registry.getState(CAMERA).phase).toBe("watching");
+    h.advance(100);
+    await settle();
+    expect(h.registry.getState(CAMERA).notice).toBe("reconnecting");
+    expect(h.registry.getState(CAMERA).phase).toBe("starting");
+    expect(h.troubles).toContain("watch-no-picture camera-timeout");
   });
 
   it("asks an unreachable sharer again every 750 ms, then gives up", async () => {

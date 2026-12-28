@@ -259,6 +259,7 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
       data-pulse={pulse && tile.state === "screen-not-watched" && !tile.alternate &&
         !opened.has(tile.id) ? "" : undefined}
       data-offpage={tile.offPage ? "" : undefined}
+      data-orientation={tile.orientation ?? undefined}
       data-fullscreen={fullscreen ? "" : undefined}
       data-pinned={tile.pinned ? "" : undefined}
       data-drawing={draw.drawing ? "" : undefined}

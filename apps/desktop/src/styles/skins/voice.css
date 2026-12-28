@@ -3147,3 +3147,8 @@
   block-size: auto;
   aspect-ratio: 16 / 9;
 }
+
+.call-one-grid > .call-tile[data-size="small"][data-orientation="portrait"] {
+  block-size: auto;
+  aspect-ratio: 9 / 16;
+}

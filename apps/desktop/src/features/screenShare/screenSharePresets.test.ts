@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   avcCodecString,
   avcLevelIdc,
+  cameraSizeForFrame,
   contentHintFor,
   decoderConfig,
   encoderConfig,
@@ -60,6 +61,20 @@ describe("fitSize", () => {
       expect(fitted.width % 2).toBe(0);
       expect(fitted.height % 2).toBe(0);
     }
+  });
+});
+
+describe("cameraSizeForFrame", () => {
+  it("turns the cap to the frame's orientation, keeping even sides and its pixel budget", () => {
+    expect(cameraSizeForFrame({ width: 360, height: 640 }, { width: 640, height: 360 }))
+      .toEqual({ width: 360, height: 640 });
+    expect(cameraSizeForFrame({ width: 640, height: 360 }, { width: 360, height: 640 }))
+      .toEqual({ width: 640, height: 360 });
+    expect(cameraSizeForFrame({ width: 360, height: 640 }, { width: 320, height: 180 }))
+      .toEqual({ width: 180, height: 320 });
+    const large = cameraSizeForFrame({ width: 1_080, height: 1_920 }, { width: 1_280, height: 720 });
+    expect(large).toEqual({ width: 720, height: 1_280 });
+    expect(large.width % 2 + large.height % 2).toBe(0);
   });
 });
 

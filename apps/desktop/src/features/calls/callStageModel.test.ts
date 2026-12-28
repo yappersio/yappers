@@ -96,6 +96,25 @@ describe("every tile state of the design's table", () => {
     expect(tiles.find(tile => tile.id === "self:screen")?.state).toBe("own-screen");
     expect(tiles.find(tile => tile.id === "self:camera")?.key).toBeNull();
   });
+
+  it("carries a camera's orientation from its stream or picture, and the own camera's", () => {
+    const portrait = { ...camera(AIKO), info: { generation: "1", sound: false,
+      encodings: [{ id: 0, codec: "h264_annexb" as const, width: 360, height: 640, fps: 30,
+        bitrateKbps: 600, temporalLayers: 0 }] },
+    };
+    const remote = callStageTiles(input({ streams: [portrait] }))
+      .find(tile => tile.id === "1:d:camera");
+    expect(remote?.orientation).toBe("portrait");
+    const landscape = callStageTiles(input({
+      streams: [camera(AIKO)],
+      media: new Map([["1:d:camera", media("1:d:camera", "camera",
+        { size: { width: 640, height: 360 } }) as StageMedia]]),
+    })).find(tile => tile.id === "1:d:camera");
+    expect(landscape?.orientation).toBe("landscape");
+    const own = callStageTiles(input({ ownCamera: true, ownCameraOrientation: "portrait" }))
+      .find(tile => tile.id === "self:camera");
+    expect(own?.orientation).toBe("portrait");
+  });
 });
 
 describe("layouts", () => {

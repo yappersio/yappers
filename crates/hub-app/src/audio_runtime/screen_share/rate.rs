@@ -78,11 +78,16 @@ pub(crate) const CAMERA_LOW_WIDTH: u16 = 320;
 pub(crate) const CAMERA_LOW_HEIGHT: u16 = 180;
 pub(crate) const CAMERA_LOW_FPS: u8 = 15;
 
-/// The camera's low encoding: 320x180 at 15 fps.
-pub(super) const fn camera_low_encoding(_width: u16, _height: u16) -> CameraSize {
+/// The camera's low encoding: 320x180 at 15 fps, stood up for a portrait stream.
+pub(super) const fn camera_low_encoding(width: u16, height: u16) -> CameraSize {
+    let (low_width, low_height) = if height > width {
+        (CAMERA_LOW_HEIGHT, CAMERA_LOW_WIDTH)
+    } else {
+        (CAMERA_LOW_WIDTH, CAMERA_LOW_HEIGHT)
+    };
     CameraSize {
-        width: CAMERA_LOW_WIDTH,
-        height: CAMERA_LOW_HEIGHT,
+        width: low_width,
+        height: low_height,
         fps: CAMERA_LOW_FPS,
     }
 }
@@ -642,7 +647,8 @@ mod tests {
 
     use super::{
         EncoderTargets, KeyframeLimiter, LinkReading, LinkSample, RateChange, RateControl,
-        ShareBestFor, ShareFrameRate, ShareQuality, ShareResolution, children_for,
+        ShareBestFor, ShareFrameRate, ShareQuality, ShareResolution, camera_low_encoding,
+        children_for,
     };
 
     const P1080_30: ShareQuality = ShareQuality {
@@ -985,6 +991,18 @@ mod tests {
         // A new quality starts again at half its target.
         rate.set_quality(P1080_30);
         assert_eq!(rate.bitrate_bps(), 2_250_000);
+    }
+
+    #[test]
+    fn the_low_camera_encoding_stands_up_with_a_portrait_stream() {
+        let landscape = camera_low_encoding(1_280, 720);
+        assert_eq!((landscape.width, landscape.height), (320, 180));
+        let portrait = camera_low_encoding(720, 1_280);
+        assert_eq!((portrait.width, portrait.height), (180, 320));
+        assert_eq!(
+            portrait.width * portrait.height,
+            landscape.width * landscape.height
+        );
     }
 
     #[test]

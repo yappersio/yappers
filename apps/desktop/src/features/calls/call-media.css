@@ -625,6 +625,19 @@
     will-change:transform;
     transition:none;
   }
+  .call-one-grid > .call-tile[data-size="small"][data-orientation="portrait"] {
+    inline-size:clamp(84px,16cqi,168px);
+    aspect-ratio:9 / 16;
+  }
+  /* The small own picture keeps its keys above the picture and clear of its name. */
+  .call-one-grid > .call-tile[data-size="small"] > .call-tile-controls {
+    inset-block-start:var(--hub-space-1);
+    inset-block-end:auto;
+  }
+  /* The big tile's name stops short of the small picture instead of running under it. */
+  .call-one-grid:has(> .call-tile[data-size="small"]) > .call-tile[data-size="big"] > .call-tile-label {
+    max-inline-size:calc(100% - clamp(112px,22cqi,240px) - 3 * var(--hub-space-2));
+  }
   .call-one-grid > .call-tile[data-size="small"][data-dragging] {
     cursor:grabbing;
   }
@@ -641,7 +654,10 @@
   }
   /* The floating bar owns the bottom strip: the big picture's name sits above it. */
   .call-expansion[data-size="large"] .call-one-grid > .call-tile[data-size="big"] > .call-tile-label {
-    inset-block-end:calc(58px + 2 * var(--hub-space-2));
+    inset-block-end:calc(58px + 3 * var(--hub-space-2));
+  }
+  .call-expansion[data-size="large"] .hub-scope-call-stage.hub-part-bar[data-mobile] {
+    inset-block-end:calc(var(--hub-mobile-safe-bottom,0px) + 3 * var(--hub-space-2));
   }
   /* A press anywhere on a tile without a camera makes it the big one. */
   .hub-scope-voice-tile.hub-part-tile-activate {
@@ -751,6 +767,43 @@
   .call-tile[data-kind="screen"] .call-tile-body > :is(canvas, video),
   .call-tile[data-kind="screen"] .call-tile-canvas > canvas {
     object-fit:contain;
+  }
+  /* A desktop's 16:9 camera tile shows a portrait camera whole on the tile's own background. */
+  :root:not([data-mobile-runtime]) .call-tile[data-kind="camera"][data-orientation="portrait"]
+    .call-tile-body > :is(canvas, video),
+  :root:not([data-mobile-runtime]) .call-tile[data-kind="camera"][data-orientation="portrait"]
+    .call-tile-canvas > canvas {
+    object-fit:contain;
+    object-position:center;
+  }
+  /* A phone's one-to-one stage above the chat: the peer's camera fills the stage, centred. */
+  .call-surface[data-mobile][data-one-to-one] .call-one-grid
+    > .call-tile[data-size="big"][data-kind="camera"] .call-tile-body > :is(canvas, video),
+  .call-surface[data-mobile][data-one-to-one] .call-one-grid
+    > .call-tile[data-size="big"][data-kind="camera"] .call-tile-canvas > canvas {
+    object-fit:cover;
+    object-position:center;
+  }
+  /* Full view: a landscape camera is contained on a phone; a portrait one fills a portrait screen. */
+  .call-expansion[data-size="large"] .call-surface[data-mobile] .call-one-grid
+    > .call-tile[data-size="big"][data-kind="camera"][data-orientation="landscape"]
+    .call-tile-body > :is(canvas, video),
+  .call-expansion[data-size="large"] .call-surface[data-mobile] .call-one-grid
+    > .call-tile[data-size="big"][data-kind="camera"][data-orientation="landscape"]
+    .call-tile-canvas > canvas {
+    object-fit:contain;
+    object-position:center;
+  }
+  @media (orientation: portrait) {
+    .call-expansion[data-size="large"] .call-surface[data-mobile] .call-one-grid
+      > .call-tile[data-size="big"][data-kind="camera"][data-orientation="portrait"]
+      .call-tile-body > :is(canvas, video),
+    .call-expansion[data-size="large"] .call-surface[data-mobile] .call-one-grid
+      > .call-tile[data-size="big"][data-kind="camera"][data-orientation="portrait"]
+      .call-tile-canvas > canvas {
+      object-fit:cover;
+      object-position:center;
+    }
   }
   .call-tile-avatar {
     display:grid;
@@ -1115,6 +1168,13 @@
   .call-tile[data-fullscreen] .call-tile-body > :is(canvas, video),
   .call-tile[data-fullscreen] .call-tile-canvas > canvas {
     object-fit:contain;
+  }
+  .call-tile[data-fullscreen][data-kind="camera"][data-orientation="portrait"]
+    .call-tile-body > :is(canvas, video),
+  .call-tile[data-fullscreen][data-kind="camera"][data-orientation="portrait"]
+    .call-tile-canvas > canvas {
+    object-fit:cover;
+    object-position:center;
   }
   .call-shown-elsewhere {
     display:grid;

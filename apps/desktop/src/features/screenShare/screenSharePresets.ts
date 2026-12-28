@@ -25,6 +25,17 @@ export function fitSize(source: Size, cap: Size): Size {
 }
 
 /**
+ * The shape a camera encoding takes from a frame's display size: `cap` turned to the frame's
+ * orientation, with the frame fitted inside it (even sides, never upscaled, same pixel budget).
+ */
+export function cameraSizeForFrame(frame: Size, cap: Size): Size {
+  const portrait = frame.height > frame.width;
+  const capPortrait = cap.height > cap.width;
+  const oriented = portrait === capPortrait ? cap : { width: cap.height, height: cap.width };
+  return fitSize(frame, oriented);
+}
+
+/**
  * The track's `contentHint` from the screen's "Best for": `motion` for Smooth motion, `detail`
  * for Sharp text.
  */

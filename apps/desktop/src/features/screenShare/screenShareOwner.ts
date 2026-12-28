@@ -23,6 +23,7 @@ import {
   stopOrphanedScreenShares,
   type ScreenShareState,
 } from "../../bridge/screenShareBridge";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 import { screenShareStore, type ScreenShareStore } from "./screenShareStore";
 import { cameraPublisher, screenPublisher } from "./publishers";
@@ -42,6 +43,8 @@ export interface ScreenShareOwnerDependencies {
 export interface ScreenShareOwner {
   start(): void;
   stop(): void;
+  /** Reads the host state again, never overwriting an event that arrived meanwhile. */
+  refresh(): void;
 }
 
 export function createScreenShareOwner(
@@ -50,6 +53,16 @@ export function createScreenShareOwner(
   let unlisteners: (() => void)[] = [];
   let generation = 0;
   let started = false;
+
+  function readAgain(runGeneration: number, store: ScreenShareStore) {
+    const since = store.getState().version;
+    dependencies.readState().then(
+      (state) => {
+        if (generation === runGeneration) store.getState().applyRead(state, since);
+      },
+      () => undefined,
+    );
+  }
 
   function stop() {
     generation += 1;
@@ -76,18 +89,17 @@ export function createScreenShareOwner(
           return;
         }
         unlisteners.push(unlisten);
-        const since = store.getState().version;
-        dependencies.readState().then(
-          (state) => {
-            if (generation === runGeneration) store.getState().applyRead(state, since);
-          },
-          () => undefined,
-        );
+        readAgain(runGeneration, store);
       })
       .catch(() => undefined);
   }
 
-  return { start, stop };
+  function refresh() {
+    if (!started) return;
+    readAgain(generation, dependencies.store);
+  }
+
+  return { start, stop, refresh };
 }
 
 /** Whether this page start's orphans were handled: they are asked about once, not per account. */
@@ -119,6 +131,36 @@ export function useScreenShareOwner(accountId: string): void {
     const owner = ownerRef.current;
     if (owner === null) return;
     owner.start();
-    return () => owner.stop();
+    let hidden = document.visibilityState === "hidden";
+    let lastTick = Date.now();
+    const refresh = () => {
+      if (document.visibilityState !== "hidden") owner.refresh();
+    };
+    const onVisibility = () => {
+      const next = document.visibilityState === "hidden";
+      if (next === hidden) return;
+      hidden = next;
+      if (!next) owner.refresh();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", refresh);
+    // Only a phone's system freezes the page of a running app; a desktop needs no such clock.
+    const timer = !isMobileRuntime() ? null : window.setInterval(() => {
+      const now = Date.now();
+      const nextHidden = document.visibilityState === "hidden";
+      // A frozen page's timers stop; a long gap means it may have missed events while hidden.
+      const resumed = now - lastTick > 2_000 || (hidden && !nextHidden);
+      hidden = nextHidden;
+      lastTick = now;
+      if (resumed && !nextHidden) owner.refresh();
+    }, 1_000);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", refresh);
+      if (timer !== null) window.clearInterval(timer);
+      owner.stop();
+    };
   }, [accountId]);
 }

@@ -569,6 +569,25 @@ export function createPublisher(
     },
   });
 
+  /** The encoder took its camera shape from the frame: move the plan and tell the viewers. */
+  function onEncodingResized(candidate: Session, encoding: number, size: Size) {
+    if (!running(candidate)) return;
+    const plan = candidate.plans.find((each) => each.id === encoding);
+    if (plan === undefined ||
+      (plan.size.width === size.width && plan.size.height === size.height)) return;
+    plan.size = { ...size };
+    if (encoding === 0) {
+      candidate.size = { ...size };
+      // The camera's own size stays, turned as its frames are: a later larger target needs it.
+      const { width, height } = candidate.sourceSize;
+      if ((height > width) !== (size.height > size.width)) {
+        candidate.sourceSize = { width: height, height: width };
+      }
+      update({ encoding: encodingOf(candidate) });
+      void candidate.handle?.update(streamSettings(candidate)).catch(() => undefined);
+    }
+  }
+
   /** The camera cap a target size preset asks for: 640 x 360, or the main shape. */
   const cameraCap = (candidate: Session, resolution: ShareResolution): Size => {
     const base =
@@ -686,8 +705,9 @@ export function createPublisher(
       candidate.pipeline?.stats() ?? emptyPushStats(),
     );
     const settings = candidate.track.getSettings();
-    const delivered =
-      settings.width === undefined || settings.height === undefined
+    const delivered = candidate.camera
+      ? { ...candidate.sourceSize }
+      : settings.width === undefined || settings.height === undefined
         ? null
         : { width: settings.width, height: settings.height };
     const { stats, next } = publishStatsOf(
@@ -839,6 +859,7 @@ export function createPublisher(
           void reportMediaError({ source: "encoder", name: "EncoderError" }).catch(() => undefined);
           void teardown(candidate, "encoder_failed", true);
         },
+        onResize: (encoding, size) => onEncodingResized(candidate, encoding, size),
       });
       candidate.encoder = encoder;
       const given = await frameInput(encoder, candidate.track, candidate.surface);

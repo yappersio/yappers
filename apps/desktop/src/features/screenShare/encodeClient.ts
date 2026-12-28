@@ -15,6 +15,7 @@ import type {
   EncodeTargets,
 } from "./encodeRuntime";
 import { sendFrameSource } from "./frameChannel";
+import type { Size } from "./screenSharePresets";
 
 /** Where the worker reads frames from: a stream, a port that pulls them, or a camera track. */
 export type EncodeFrameInput =
@@ -40,6 +41,8 @@ export interface EncodeHandlers {
   onBatch(batch: EncodedBatch): void;
   /** The encoder or the capture failed; the worker has stopped. */
   onError(message: string): void;
+  /** A camera encoding took a new shape from the frames themselves. */
+  onResize?(encoding: number, size: Size): void;
 }
 
 /** What the worker can do, probed once. */
@@ -149,6 +152,8 @@ export function createEncodeClient(
     const response = event.data;
     if (response.type === "chunks") {
       handlers.onBatch({ batch: response.batch, frames: response.frames, stats: response.stats });
+    } else if (response.type === "resize") {
+      handlers.onResize?.(response.encoding, response.size);
     } else if (response.type === "probe") {
       capabilities = { trackProcessor: response.trackProcessor };
       probeAnswer?.(capabilities);
