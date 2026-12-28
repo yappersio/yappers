@@ -49,17 +49,21 @@ impl<'a, F: Fn() + Sync> ScriptedRefresh<'a, F> {
 }
 
 impl<F: Fn() + Sync> RingAuthorityRefresh for ScriptedRefresh<'_, F> {
-    fn refresh_local(&self) -> impl Future<Output = ()> + Send {
+    fn refresh_local(&self) -> impl Future<Output = RefreshOutcome> + Send {
         self.local.fetch_add(1, Ordering::SeqCst);
-        refresh_local_authority(&self.callee.app, self.callee.root.account_id());
-        std::future::ready(())
+        let refreshed = refresh_local_authority(&self.callee.app, self.callee.root.account_id());
+        std::future::ready(if refreshed {
+            RefreshOutcome::Done
+        } else {
+            RefreshOutcome::Failed
+        })
     }
 
-    fn refresh_peer(&self, peer: RingPeer) -> impl Future<Output = ()> + Send {
+    fn refresh_peer(&self, peer: RingPeer) -> impl Future<Output = RefreshOutcome> + Send {
         self.peer.fetch_add(1, Ordering::SeqCst);
         self.dialled.lock().unwrap().push(peer.endpoint_id);
         (self.on_peer)();
-        std::future::ready(())
+        std::future::ready(RefreshOutcome::Done)
     }
 }
 

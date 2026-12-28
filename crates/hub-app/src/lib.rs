@@ -482,7 +482,7 @@ pub use dm_attachments::{
 pub use dm_call::{
     DM_CALL_RING_TIMEOUT, DmCallAddresses, DmCallDirection, DmCallEndReason, DmCallError, DmCallId,
     DmCallNetwork, DmCallOutcome, DmCallOwner, DmCallPhase, DmCallRecord, DmCallUseCases,
-    DmCallView,
+    DmCallView, RingTurnedAway,
 };
 pub use dm_history::{
     DmHistoryError, DmHistoryHandler, DmHistoryPeerStatus, DmHistoryRuntimeSnapshot,

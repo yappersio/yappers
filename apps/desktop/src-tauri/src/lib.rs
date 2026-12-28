@@ -713,6 +713,8 @@ pub fn run() {
             // Code review L2: endpoints learn of a changed Android network from native code.
             #[cfg(target_os = "android")]
             android_network::install(app.handle());
+            #[cfg(target_os = "android")]
+            android_push::log_pending_trace();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             spawn_startup_open(app.handle().clone());
             Ok(())

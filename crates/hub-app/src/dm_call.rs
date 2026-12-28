@@ -97,6 +97,16 @@ use crate::{
 /// How long a call rings before its caller gives up.
 pub const DM_CALL_RING_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// #8: how long after a winner, a caller's hangup or the ring's end the caller
+/// keeps dialling callee devices that have no link, so a phone that wakes
+/// late hears the call was answered elsewhere or cancelled.
+pub(crate) const LATE_RING_NOTIFY_WINDOW: Duration = Duration::from_secs(15);
+
+/// How long a callee waits after admitting a ring for a final signal that
+/// follows its handshake at once (a late dial after the call was answered
+/// elsewhere or cancelled), before showing and notifying the ring.
+const RING_SETTLE: Duration = Duration::from_millis(300);
+
 /// #8: how long after the start of a dial that did not reach its device the
 /// next one starts (see the module doc's "Calls"). A dial that waits out
 /// [`REACH_TIMEOUT`] is followed after [`REDIAL_PAUSE`] instead. An
@@ -297,6 +307,43 @@ pub(crate) enum RingTarget {
     Memory(hub_core::ids::DeviceId),
 }
 
+impl RingTarget {
+    fn device_id(&self) -> DeviceId {
+        match self {
+            Self::Live(entry) => entry.device_id,
+            #[cfg(test)]
+            Self::Memory(device_id) => *device_id,
+        }
+    }
+
+    /// Whether `self` names the same device generation as `other`.
+    fn same_device(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Live(left), Self::Live(right)) => {
+                left.device_id == right.device_id
+                    && left.device_generation == right.device_generation
+            }
+            #[cfg(test)]
+            (Self::Memory(left), Self::Memory(right)) => left == right,
+            #[cfg(test)]
+            _ => false,
+        }
+    }
+}
+
+/// Why a ring ended here without ringing or notifying.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RingTurnedAway {
+    #[default]
+    None,
+    /// Refused here: this device held a call, or the peer is cooling down.
+    Refused,
+    /// The caller answered on another device.
+    AnsweredElsewhere,
+    /// The caller hung up or the ring ended before this device rang.
+    Cancelled,
+}
+
 impl DmCallTransport {
     fn owner(&self, attachment: u64) -> DmCallOwner {
         match self {
@@ -490,8 +537,8 @@ impl LiveTransport {
 pub(crate) struct DmCallRuntime {
     state: Mutex<DmCallState>,
     view: watch::Sender<Option<DmCallView>>,
-    /// Told of every ring this device answered without ringing.
-    turned_away: watch::Sender<()>,
+    /// Told of every ring this device answered without ringing, and why.
+    turned_away: watch::Sender<RingTurnedAway>,
 }
 
 impl Default for DmCallRuntime {
@@ -499,7 +546,7 @@ impl Default for DmCallRuntime {
         Self {
             state: Mutex::default(),
             view: watch::Sender::new(None),
-            turned_away: watch::Sender::new(()),
+            turned_away: watch::Sender::new(RingTurnedAway::None),
         }
     }
 }
@@ -544,6 +591,26 @@ impl DmCallRuntime {
     fn publish(&self, state: &DmCallState) {
         self.view
             .send_replace(state.call.as_ref().map(|call| call.view));
+    }
+
+    fn note_turned_away(&self, reason: RingTurnedAway) {
+        self.turned_away.send_replace(reason);
+    }
+
+    /// Removes `call_id`, which never showed itself here, without a record or
+    /// a view change.
+    fn discard_unpublished(&self, call_id: DmCallId) {
+        let mut state = self.state();
+        if state
+            .call
+            .as_ref()
+            .is_some_and(|call| call.view.call_id == call_id)
+        {
+            if state.call.as_ref().is_some_and(|call| call.holds_slot) {
+                state.incoming_cooldowns.call_ended();
+            }
+            state.call = None;
+        }
     }
 
     /// Changes call `call_id`'s view, if it is still the current call.
@@ -791,8 +858,9 @@ impl DmCallUseCases {
     }
 
     /// Follows the rings this device turns away without ringing: from a
-    /// caller it holds off, or while it is in another call.
-    pub(crate) fn subscribe_turned_away(&self) -> watch::Receiver<()> {
+    /// caller it holds off, while it is in another call, or because the call
+    /// was answered elsewhere or cancelled before it showed itself here.
+    pub fn subscribe_turned_away(&self) -> watch::Receiver<RingTurnedAway> {
         self.runtime().turned_away.subscribe()
     }
 
@@ -1110,7 +1178,7 @@ fn incoming_ring(
         .is_some_and(|transport| runtime.ring_refused(app, transport, peer_account_id))
     {
         link::answer(session, CallSignal::Decline);
-        runtime.turned_away.send_replace(());
+        runtime.note_turned_away(RingTurnedAway::Refused);
         return;
     }
     let now_ms = wall_ms();
@@ -1150,6 +1218,8 @@ fn incoming_ring(
         });
         if yields_crossed_call && let Some(old) = state.call.take() {
             let _ = old.commands.send(CallCommand::HangUp);
+            // The new ring shows itself only after its settle wait, so clear the old view now.
+            runtime.publish(&state);
         }
         if state.call.is_some() {
             None
@@ -1160,13 +1230,13 @@ fn incoming_ring(
                 holds_slot: false,
                 commands,
             });
-            runtime.publish(&state);
+            // #8: the call publishes and rings only once the call task's settle wait ends.
             Some(receiver)
         }
     };
     let Some(receiver) = receiver else {
         link::answer(session, CallSignal::Busy);
-        runtime.turned_away.send_replace(());
+        runtime.note_turned_away(RingTurnedAway::Refused);
         // L4: a peer ringing again and again through this device's call is
         // held off after the first busy answer.
         runtime
@@ -1236,6 +1306,16 @@ struct Call {
     /// Outgoing: the devices to dial again, and when. A device is here or
     /// being dialed, never both.
     redials: Vec<(Instant, RingTarget)>,
+    /// Outgoing: devices that got a link at least once; they are not dialed again.
+    linked_targets: BTreeSet<DeviceId>,
+    /// Outgoing: devices with a dial in flight, and when it started.
+    dialing: BTreeMap<DeviceId, Instant>,
+    /// Outgoing: when a device accepted, from which late dialling is bounded.
+    winner_since: Option<Instant>,
+    /// Outgoing: whether the caller cancelled the ring (`Cancel` sent or timed out).
+    cancel_sent: bool,
+    /// Outgoing: the attached network, for late dialling after the call ends.
+    late_transport: Option<Weak<DmCallTransport>>,
     lost_ring_authority: bool,
 }
 
@@ -1284,6 +1364,11 @@ impl Call {
             end_reason: None,
             pending_dials: 0,
             redials: Vec::new(),
+            linked_targets: BTreeSet::new(),
+            dialing: BTreeMap::new(),
+            winner_since: None,
+            cancel_sent: false,
+            late_transport: None,
             lost_ring_authority: false,
         }
     }
@@ -1365,13 +1450,23 @@ impl Call {
         }
         self.lost_ring_authority |= !invalid.is_empty();
     }
+    fn late_redial_open(&self, at: Instant) -> bool {
+        match (self.winner, self.winner_since) {
+            (None, _) => true,
+            (Some(_), Some(winner)) => at < winner + LATE_RING_NOTIFY_WINDOW,
+            (Some(_), None) => false,
+        }
+    }
+
     fn dial_finished(&mut self, dialed: Dialed) {
         let Dialed {
             target,
             started,
             session,
         } = dialed;
-        self.pending_dials -= 1;
+        self.pending_dials = self.pending_dials.saturating_sub(1);
+        let device_id = target.device_id();
+        self.dialing.remove(&device_id);
         let again = match &session {
             Ok(_) => None,
             Err(RingDialFailure::PeerLacksProtocol) => {
@@ -1383,9 +1478,12 @@ impl Call {
         };
         if let Some(after) = again {
             let at = (started + after).max(Instant::now() + REDIAL_PAUSE);
-            self.redials.push((at, target));
+            if self.late_redial_open(at) {
+                self.redials.push((at, target));
+            }
         }
         if let Ok(session) = session {
+            self.linked_targets.insert(device_id);
             if session
                 .authority()
                 .is_some_and(|authority| authority.revalidate().is_err())
@@ -1393,15 +1491,14 @@ impl Call {
                 self.lost_ring_authority = true;
                 return;
             }
-            let link = self.add_link(session);
-            // Another device answered while this one was still dialed: it rings
-            // already, so it hears that the call was answered elsewhere.
+            // Another device already answered while this one was still dialed:
+            // it hears at once that the call was answered elsewhere, and never
+            // becomes a ring of this call.
             if self.winner.is_some() {
-                if let Some(commands) = self.links.remove(&link) {
-                    let _ = commands.send(LinkCommand::Signal(CallSignal::AnsweredElsewhere));
-                }
-                self.link_authorities.remove(&link);
+                link::answer(session, CallSignal::AnsweredElsewhere);
+                return;
             }
+            self.add_link(session);
         }
     }
 
@@ -1465,6 +1562,7 @@ impl Call {
         self.media_stop = Some(media.stop_token().clone());
         self.send(link, command(media));
         self.winner = Some(link);
+        self.winner_since.get_or_insert_with(Instant::now);
         self.connected = Some(Instant::now());
         self.update(|view| {
             view.phase = DmCallPhase::InCall;
@@ -1483,6 +1581,8 @@ impl Call {
     ) {
         self.pending_dials += targets.len();
         for target in targets {
+            let started = Instant::now();
+            self.dialing.insert(target.device_id(), started);
             let dial = Arc::clone(transport).dial(
                 Arc::clone(&self.app),
                 self.view.call_id,
@@ -1491,7 +1591,6 @@ impl Call {
                 self.view.video,
             );
             let dialed = dialed.clone();
-            let started = Instant::now();
             self.dials.push(tokio::spawn(async move {
                 let _ = dialed.send(Dialed {
                     target,
@@ -1512,6 +1611,32 @@ impl Call {
         due.into_iter().map(|(_, target)| target).collect()
     }
 
+    /// Keeps only due targets that are still active devices of the peer's
+    /// current authority and have no link yet.
+    fn eligible_redials(
+        &self,
+        transport: &DmCallTransport,
+        due: Vec<RingTarget>,
+    ) -> Vec<RingTarget> {
+        if due.is_empty() {
+            return Vec::new();
+        }
+        let Ok(current) = transport.targets(&self.app, self.view.peer_account_id) else {
+            return Vec::new();
+        };
+        due.into_iter()
+            .filter_map(|target| {
+                if self.linked_targets.contains(&target.device_id()) {
+                    return None;
+                }
+                current
+                    .iter()
+                    .find(|current| current.same_device(&target))
+                    .cloned()
+            })
+            .collect()
+    }
+
     async fn run_outgoing(
         mut self,
         transport: Arc<DmCallTransport>,
@@ -1525,13 +1650,15 @@ impl Call {
         let (dialed_sender, mut dialed) = mpsc::unbounded_channel();
         let deadline = Instant::now() + DM_CALL_RING_TIMEOUT;
         let has_devices = !targets.is_empty();
+        let late_transport = Arc::downgrade(&transport);
+        self.late_transport = Some(late_transport.clone());
         self.dial_all(&transport, targets, &dialed_sender);
         let mut offer = has_devices
             .then(|| transport.wake_offer(&self.app, self.view.peer_account_id))
             .flatten();
         // Only the dials hold the transport from here on; a redial finds it
         // gone once the network detached.
-        let transport = Arc::downgrade(&transport);
+        let transport = late_transport;
         let outcome = loop {
             if self.winner.is_some()
                 && let Some(offer) = offer.take()
@@ -1562,7 +1689,17 @@ impl Call {
                     break DmCallOutcome::Unavailable;
                 }
             }
-            let next_redial = self.redials.iter().map(|(at, _)| *at).min();
+            let next_redial = self
+                .redials
+                .iter()
+                .filter(|(at, _)| {
+                    self.winner.is_none()
+                        || self
+                            .winner_since
+                            .is_some_and(|winner| *at < winner + LATE_RING_NOTIFY_WINDOW)
+                })
+                .map(|(at, _)| *at)
+                .min();
             tokio::select! {
                 peer=self.peer_authority.recv(),if self.peer_authority_open=>{
                     if let Err(outcome)=self.peer_changed(peer){break outcome;}
@@ -1576,6 +1713,7 @@ impl Call {
                         self.dial_finished(dial);
                     } else {
                         self.pending_dials = 0;
+                        self.dialing.clear();
                     }
                 }
                 Some((link, event)) = self.events.recv() => {
@@ -1592,15 +1730,22 @@ impl Call {
                     Some(CallCommand::Accept(_) | CallCommand::Decline) => {}
                 },
                 () = sleep_until(next_redial.unwrap_or(deadline)),
-                    if self.winner.is_none() && next_redial.is_some() =>
+                    if next_redial.is_some() =>
                 {
                     let again = self.take_due_redials();
                     match transport.upgrade() {
-                        Some(transport) => self.dial_all(&transport, again, &dialed_sender),
+                        Some(transport) => {
+                            let again = self.eligible_redials(&transport, again);
+                            if !again.is_empty() {
+                                self.dial_all(&transport, again, &dialed_sender);
+                            }
+                        }
+                        None if self.winner.is_some() => self.redials.clear(),
                         None => break DmCallOutcome::Unavailable,
                     }
                 }
                 () = sleep_until(deadline), if self.winner.is_none() => {
+                    self.cancel_sent = true;
                     self.signal_all(CallSignal::Cancel);
                     break if self.rang {
                         DmCallOutcome::NoAnswer
@@ -1687,6 +1832,7 @@ impl Call {
         if self.winner.is_some() {
             DmCallOutcome::Completed
         } else {
+            self.cancel_sent = true;
             self.signal_all(CallSignal::Cancel);
             DmCallOutcome::Cancelled
         }
@@ -1702,6 +1848,66 @@ impl Call {
             return;
         }
         let link = self.add_link(session);
+        // #8: a link that gets a final signal right after its handshake (a late
+        // dial after the call was answered elsewhere or cancelled) must not
+        // ring, notify or leave a missed call. Wait a moment before showing it.
+        let settle = sleep_until(Instant::now() + RING_SETTLE);
+        tokio::pin!(settle);
+        loop {
+            tokio::select! {
+                biased;
+                event = self.events.recv() => {
+                    let Some((event_link, event)) = event else {
+                        self.finish_silently(None, None);
+                        return;
+                    };
+                    if event_link != link {
+                        continue;
+                    }
+                    if self.recheck(Some(link)).is_err() {
+                        self.finish_silently(None, None);
+                        return;
+                    }
+                    match event {
+                        LinkEvent::Signal(CallSignal::AnsweredElsewhere) => {
+                            self.finish_silently(
+                                Some(DmCallOutcome::AnsweredElsewhere),
+                                Some(RingTurnedAway::AnsweredElsewhere),
+                            );
+                        }
+                        LinkEvent::Signal(CallSignal::Cancel) | LinkEvent::Closed => {
+                            self.finish_silently(None, Some(RingTurnedAway::Cancelled));
+                        }
+                        _ => {
+                            self.finish_silently(None, Some(RingTurnedAway::Cancelled));
+                        }
+                    }
+                    return;
+                }
+                peer = self.peer_authority.recv(), if self.peer_authority_open => {
+                    if self.peer_changed(peer).is_err() {
+                        self.finish_silently(None, None);
+                        return;
+                    }
+                }
+                event = self.invalidations.recv(), if self.invalidations_open => {
+                    if self.invalidated(event).is_err() {
+                        self.finish_silently(None, None);
+                        return;
+                    }
+                }
+                command = commands.recv() => match command {
+                    Some(CallCommand::Accept(_)) => {}
+                    Some(CallCommand::HangUp | CallCommand::Decline | CallCommand::Shutdown) | None => {
+                        self.signal_all(CallSignal::Decline);
+                        self.finish_silently(None, None);
+                        return;
+                    }
+                },
+                () = &mut settle => break,
+            }
+        }
+        self.update(|_| {});
         self.send(link, LinkCommand::Signal(CallSignal::Ringing));
         self.ringing_since = Instant::now();
         let deadline = Instant::now() + DM_CALL_RING_TIMEOUT + CALLEE_RING_GRACE;
@@ -1820,8 +2026,7 @@ impl Call {
         }
     }
 
-    /// Ends the call: its media and rings stop, and its record goes out.
-    fn finish(mut self, outcome: DmCallOutcome) {
+    fn stop_local(&mut self) {
         for dial in self.dials.drain(..) {
             dial.abort();
         }
@@ -1830,7 +2035,10 @@ impl Call {
         }
         self.media = None;
         self.links.clear();
-        let record = DmCallRecord {
+    }
+
+    fn record(&self, outcome: DmCallOutcome) -> DmCallRecord {
+        DmCallRecord {
             owner: self.view.owner,
             end_reason: self.end_reason,
             call_id: self.view.call_id,
@@ -1844,11 +2052,10 @@ impl Call {
             duration_ms: self.connected.map_or(0, |connected| {
                 u64::try_from(connected.elapsed().as_millis()).unwrap_or(u64::MAX)
             }),
-        };
-        tracing::debug!(?outcome, "dm call: ended");
-        self.app
-            .dm_calls
-            .settle_cooldown(self.view, outcome, self.incoming_ring_end);
+        }
+    }
+
+    fn publish_declined_holds(&self) {
         // F4: a decline holds on this account's other devices too, by this
         // device's signed ring-holds record; the caller is never trusted for it.
         if self.incoming_ring_end == Some(RingEnd::Declined) {
@@ -1863,7 +2070,218 @@ impl Call {
                 transport.publish_ring_holds(&self.app, self.app.dm_calls.ring_holds_record());
             }
         }
+    }
+
+    /// Ends a call whose view never showed here: no view change and no wake.
+    /// `outcome` writes its record; `None` leaves none (a late link that only
+    /// heard the call was already cancelled).
+    fn finish_silently(
+        mut self,
+        outcome: Option<DmCallOutcome>,
+        turned_away: Option<RingTurnedAway>,
+    ) {
+        self.stop_local();
+        if let Some(outcome) = outcome {
+            let record = self.record(outcome);
+            tracing::debug!(?outcome, "dm call: ended");
+            self.app
+                .dm_calls
+                .settle_cooldown(self.view, outcome, self.incoming_ring_end);
+            self.app.dm_calls.discard_unpublished(self.view.call_id);
+            self.app.dm_calls.record(record);
+        } else {
+            self.app.dm_calls.discard_unpublished(self.view.call_id);
+        }
+        if let Some(reason) = turned_away {
+            self.app.dm_calls.note_turned_away(reason);
+        }
+    }
+
+    fn late_plan(&self) -> Option<LateRings> {
+        if self.view.direction != DmCallDirection::Outgoing {
+            return None;
+        }
+        let signal = if self.winner.is_some() {
+            CallSignal::AnsweredElsewhere
+        } else if self.cancel_sent {
+            CallSignal::Cancel
+        } else {
+            return None;
+        };
+        let transport = self.late_transport.clone()?;
+        let now = Instant::now();
+        let mut schedule: BTreeMap<DeviceId, Instant> = BTreeMap::new();
+        for (at, target) in &self.redials {
+            let device = target.device_id();
+            if !self.linked_targets.contains(&device) {
+                schedule.entry(device).or_insert(*at);
+            }
+        }
+        for (device, started) in &self.dialing {
+            if !self.linked_targets.contains(device) {
+                let at = (*started + REDIAL_PAUSE).max(now + REDIAL_PAUSE);
+                schedule.entry(*device).or_insert(at);
+            }
+        }
+        if schedule.is_empty() {
+            return None;
+        }
+        Some(LateRings {
+            transport,
+            linked: self.linked_targets.clone(),
+            schedule: schedule
+                .into_iter()
+                .map(|(device, at)| (at, device))
+                .collect(),
+            call_id: self.view.call_id,
+            peer_account_id: self.view.peer_account_id,
+            video: self.view.video,
+            signal,
+        })
+    }
+
+    /// Ends the call: its media and rings stop, and its record goes out.
+    fn finish(mut self, outcome: DmCallOutcome) {
+        self.stop_local();
+        let record = self.record(outcome);
+        tracing::debug!(?outcome, "dm call: ended");
+        self.app
+            .dm_calls
+            .settle_cooldown(self.view, outcome, self.incoming_ring_end);
+        self.publish_declined_holds();
+        let late = self.late_plan();
         self.app.dm_calls.end(self.view.call_id, record);
+        if let Some(late) = late {
+            spawn_late_ring_notifier(Arc::clone(&self.app), late);
+        }
+    }
+}
+
+/// What an ended outgoing call still has to tell callee devices without a
+/// link, if anything (#8).
+struct LateRings {
+    transport: Weak<DmCallTransport>,
+    linked: BTreeSet<DeviceId>,
+    schedule: Vec<(Instant, DeviceId)>,
+    call_id: DmCallId,
+    peer_account_id: AccountId,
+    video: bool,
+    signal: CallSignal,
+}
+
+fn spawn_late_ring_notifier(app: Arc<HubApp>, late: LateRings) {
+    tokio::spawn(async move {
+        run_late_ring_notifier(app, late).await;
+    });
+}
+
+/// Keeps dialling the callee devices that never got a link, with the same
+/// pauses as the ring, for at most [`LATE_RING_NOTIFY_WINDOW`], and answers
+/// each late link with the call's end (`AnsweredElsewhere` after a winner,
+/// `Cancel` after a caller's hangup or the ring's end). It holds neither the
+/// caller's screen, slot nor record, and never dials a withdrawn device.
+async fn run_late_ring_notifier(app: Arc<HubApp>, late: LateRings) {
+    let LateRings {
+        transport,
+        linked,
+        schedule,
+        call_id,
+        peer_account_id,
+        video,
+        signal,
+    } = late;
+    let deadline = Instant::now() + LATE_RING_NOTIFY_WINDOW;
+    let (sender, mut results) = mpsc::unbounded_channel();
+    let mut handles: Vec<JoinHandle<()>> = Vec::new();
+    let mut schedule: Vec<(Instant, DeviceId)> = schedule
+        .into_iter()
+        .filter(|(at, device)| *at < deadline && !linked.contains(device))
+        .collect();
+    let mut pending = 0_usize;
+    loop {
+        schedule.retain(|(at, _)| *at < deadline);
+        if pending == 0 && schedule.is_empty() {
+            break;
+        }
+        let next = schedule.iter().map(|(at, _)| *at).min();
+        let wake = next.map_or(deadline, |at| at.min(deadline));
+        tokio::select! {
+            biased;
+            result = results.recv(), if pending > 0 => {
+                let Some((device, started, result)): Option<(DeviceId, Instant, _)> = result
+                else {
+                    pending = 0;
+                    continue;
+                };
+                pending -= 1;
+                match result {
+                    Ok(session) => link::answer(session, signal),
+                    Err(RingDialFailure::PeerLacksProtocol) => {}
+                    Err(RingDialFailure::Unreachable) => {
+                        let at = (started + REDIAL_UNREACHED)
+                            .max(Instant::now() + REDIAL_PAUSE);
+                        if at < deadline && !linked.contains(&device) {
+                            schedule.push((at, device));
+                        }
+                    }
+                    Err(RingDialFailure::Refused) => {
+                        let at = (started + REDIAL_REFUSED)
+                            .max(Instant::now() + REDIAL_PAUSE);
+                        if at < deadline && !linked.contains(&device) {
+                            schedule.push((at, device));
+                        }
+                    }
+                }
+            }
+            () = sleep_until(wake) => {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                let now = Instant::now();
+                let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut schedule)
+                    .into_iter()
+                    .partition(|(at, _)| *at <= now);
+                schedule = later;
+                if due.is_empty() {
+                    continue;
+                }
+                let Some(transport) = transport.upgrade() else {
+                    break;
+                };
+                let Ok(current) = transport.targets(&app, peer_account_id) else {
+                    schedule.clear();
+                    continue;
+                };
+                schedule.retain(|(_, device)| {
+                    current.iter().any(|target| target.device_id() == *device)
+                });
+                for (_, device) in due {
+                    if linked.contains(&device) {
+                        continue;
+                    }
+                    let Some(target) = current
+                        .iter()
+                        .find(|target| target.device_id() == device)
+                        .cloned()
+                    else {
+                        continue;
+                    };
+                    let transport = Arc::clone(&transport);
+                    let app = Arc::clone(&app);
+                    let sender = sender.clone();
+                    let started = Instant::now();
+                    pending += 1;
+                    handles.push(tokio::spawn(async move {
+                        let session =
+                            transport.dial(app, call_id, peer_account_id, target, video).await;
+                        let _ = sender.send((device, started, session));
+                    }));
+                }
+            }
+        }
+    }
+    for handle in handles {
+        handle.abort();
     }
 }
 

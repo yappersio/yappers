@@ -35,6 +35,15 @@ struct Provider(PluginHandle<Wry>);
 struct Answer {
     reason: Option<String>,
 }
+#[derive(Deserialize)]
+struct PushTraceAnswer {
+    traces: String,
+}
+#[derive(Deserialize)]
+struct PushTraceEntry {
+    at: u64,
+    outcome: String,
+}
 impl Provider {
     async fn call(&self, command: &'static str) -> Result<(), PushAttemptError> {
         let plugin = self.0.clone();
@@ -77,6 +86,53 @@ pub(crate) fn init() -> TauriPlugin<Wry> {
             Ok(())
         })
         .build()
+}
+
+/// Writes the call pushes the native service handled before this process started: wall time and
+/// outcome token only, once, into the exported log.
+pub(crate) fn log_pending_trace() {
+    let Some(native) = NATIVE.get().cloned() else {
+        return;
+    };
+    // Fire and forget: the page's startup never waits on the native read.
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        let answer =
+            native.run_mobile_plugin::<PushTraceAnswer>("consumePushTrace", serde_json::json!({}));
+        let Ok(answer) = answer else {
+            return;
+        };
+        let Ok(traces) = serde_json::from_str::<Vec<PushTraceEntry>>(&answer.traces) else {
+            return;
+        };
+        for entry in traces.into_iter().take(32) {
+            let outcome = if entry.outcome.len() <= 32
+                && entry
+                    .outcome
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+            {
+                entry.outcome
+            } else {
+                "unknown".to_owned()
+            };
+            tracing::info!(
+                at_ms = entry.at,
+                outcome = %outcome,
+                "push: cold call push seen"
+            );
+        }
+    }));
+}
+
+/// Clears a cold call notice whose call ended elsewhere or was cancelled before it rang.
+pub(crate) fn clear_cold_call() {
+    let Some(native) = NATIVE.get().cloned() else {
+        return;
+    };
+    // Fire and forget: dropping the handle detaches the task.
+    drop(tauri::async_runtime::spawn_blocking(move || {
+        native.run_mobile_plugin::<Answer>("clearColdCall", serde_json::json!({}))
+    }));
 }
 
 /// Drops every delivered notification before the page reloads under another account.
@@ -197,9 +253,12 @@ pub extern "system" fn Java_io_yappers_app_AndroidPushBridge_nativeWake(
     // Normal authenticated message/call observers own OS notifications and F1 receipts.
     // M8: a wake that found the keys sealed or ran out of time answers a cold notice, so the
     // native notice stands in for the notification this process could not show.
-    let handled =
-        tauri::async_runtime::block_on(state.handle_push_wake(class, Duration::from_secs(20)))
-            .handled();
+    let outcome =
+        tauri::async_runtime::block_on(state.handle_push_wake(class, Duration::from_secs(20)));
+    if outcome.call_ended_elsewhere() {
+        clear_cold_call();
+    }
+    let handled = outcome.handled();
     wake_answer(&mut env, if handled { None } else { Some(String::new()) })
 }
 
@@ -292,6 +351,9 @@ pub(crate) fn try_pending_accept(app: &AppHandle) {
         let outcome = state
             .handle_push_wake(PushWakeClass::CALL, remaining.min(Duration::from_secs(20)))
             .await;
+        if outcome.call_ended_elsewhere() {
+            clear_cold_call();
+        }
         if let Some(call) = outcome.incoming_call {
             // Check the receipt deadline again before committing; do not cancel media setup after acceptance.
             let _ = state

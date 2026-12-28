@@ -76,6 +76,16 @@ class AndroidPushPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(JSObject().apply { put("remainingMs", ColdPushNotifications.consume(activity, token)) })
     }
 
+    @Command fun clearColdCall(invoke: Invoke) {
+        ColdPushNotifications.endCall(activity)
+        answer(invoke)
+    }
+
+    /** Hands the earlier call-push trace to the exported log once, at the next app start. */
+    @Command fun consumePushTrace(invoke: Invoke) {
+        invoke.resolve(JSObject().apply { put("traces", PushTrace.consume(activity).toString()) })
+    }
+
     /** M9: a deadhand wipe leaves no push state behind: the cold notices and the hub-fcm prefs go. */
     @Command fun forget(invoke: Invoke) {
         ColdPushNotifications.clear(activity)

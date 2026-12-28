@@ -133,16 +133,24 @@ pub(super) struct RingPeer {
     pub(super) endpoint_id: Option<IrohEndpointId>,
 }
 
+/// What one refresh of a stale side did, for the refusal log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RefreshOutcome {
+    Done,
+    Skipped,
+    Failed,
+}
+
 /// Brings a ring's stale authority up to date (see the module doc's "Stale
-/// authority"). Each refresh only adopts authority its own path verifies,
-/// and reports nothing: the next check reads what it left.
+/// authority"). Each refresh only adopts authority its own path verifies:
+/// the next check reads what it left.
 pub(super) trait RingAuthorityRefresh: Sync {
     /// Rebuilds the local account's authority and view from its stored
     /// governance.
-    fn refresh_local(&self) -> impl Future<Output = ()> + Send;
+    fn refresh_local(&self) -> impl Future<Output = RefreshOutcome> + Send;
 
     /// Refreshes `peer`'s account manifest, asking `peer`'s device first.
-    fn refresh_peer(&self, peer: RingPeer) -> impl Future<Output = ()> + Send;
+    fn refresh_peer(&self, peer: RingPeer) -> impl Future<Output = RefreshOutcome> + Send;
 }
 
 /// [`RingAuthorityRefresh`] through this device's own paths: the local
@@ -175,35 +183,40 @@ impl AppRingRefresh {
 }
 
 impl RingAuthorityRefresh for AppRingRefresh {
-    fn refresh_local(&self) -> impl Future<Output = ()> + Send {
+    fn refresh_local(&self) -> impl Future<Output = RefreshOutcome> + Send {
         let app = Arc::clone(&self.app);
         let account_id = self.local_account_id;
         async move {
             if !LOCAL_REFRESH_GATE.admit(account_id, std::time::Instant::now()) {
-                return;
+                return RefreshOutcome::Skipped;
             }
             let refreshed =
                 tokio::task::spawn_blocking(move || refresh_local_authority(&app, account_id))
                     .await;
-            if refreshed.is_err() {
-                tracing::debug!("ring admission: the own refresh task failed");
+            match refreshed {
+                Ok(true) => RefreshOutcome::Done,
+                Ok(false) => RefreshOutcome::Failed,
+                Err(_) => {
+                    tracing::info!("ring admission: the own refresh task failed");
+                    RefreshOutcome::Failed
+                }
             }
         }
     }
 
-    fn refresh_peer(&self, peer: RingPeer) -> impl Future<Output = ()> + Send {
+    fn refresh_peer(&self, peer: RingPeer) -> impl Future<Output = RefreshOutcome> + Send {
         let app = Arc::clone(&self.app);
         let endpoint = self.endpoint.clone();
         let local_account_id = self.local_account_id;
         let local_device = Arc::clone(&self.local_device);
         async move {
             let Some(endpoint) = endpoint else {
-                return;
+                return RefreshOutcome::Skipped;
             };
             // Code review P5 #6: a contact ringing again and again with a manifest this device
             // does not know starts one network refresh per window, not one per ring.
             if !PEER_REFRESH_GATE.admit(peer.account_id, std::time::Instant::now()) {
-                return;
+                return RefreshOutcome::Skipped;
             }
             let preferred = peer
                 .endpoint_id
@@ -220,12 +233,16 @@ impl RingAuthorityRefresh for AppRingRefresh {
                     &mut OsEntropy,
                 )
                 .await;
-            if let Err(error) = refreshed {
-                tracing::debug!(
-                    peer = ?peer.account_id,
-                    ?error,
-                    "ring admission: refreshing the contact's authority failed"
-                );
+            match refreshed {
+                Ok(_) => RefreshOutcome::Done,
+                Err(error) => {
+                    tracing::info!(
+                        peer = ?peer.account_id,
+                        ?error,
+                        "ring admission: refreshing the contact's authority failed"
+                    );
+                    RefreshOutcome::Failed
+                }
             }
         }
     }
@@ -234,26 +251,26 @@ impl RingAuthorityRefresh for AppRingRefresh {
 /// Rebuilds `account_id`'s current authority from its stored governance,
 /// trusts its manifest and rebuilds its account view, as a pairing does;
 /// each failure is logged and ends it.
-fn refresh_local_authority(app: &HubApp, account_id: AccountId) {
+fn refresh_local_authority(app: &HubApp, account_id: AccountId) -> bool {
     if let Err(error) = app.rebuild_current_account_authority(account_id) {
-        tracing::debug!(
+        tracing::info!(
             ?error,
             "ring admission: rebuilding the own authority failed"
         );
-        return;
+        return false;
     }
     let current = match app.current_manifest_authority(account_id) {
         Ok(current) => current,
         Err(error) => {
-            tracing::debug!(?error, "ring admission: the own authority is unreadable");
-            return;
+            tracing::info!(?error, "ring admission: the own authority is unreadable");
+            return false;
         }
     };
     if let Err(error) =
         app.persist_validated_manifest(current.catalog(), current.manifest().manifest_id)
     {
-        tracing::debug!(?error, "ring admission: trusting the own manifest failed");
-        return;
+        tracing::info!(?error, "ring admission: trusting the own manifest failed");
+        return false;
     }
     let before = app
         .store()
@@ -275,9 +292,13 @@ fn refresh_local_authority(app: &HubApp, account_id: AccountId) {
                     .map(|view| view.state().view_root) =>
         {
             app.notify_account_state_changed(account_id);
+            true
         }
-        Ok(_) => {}
-        Err(error) => tracing::debug!(?error, "ring admission: rebuilding the own view failed"),
+        Ok(_) => true,
+        Err(error) => {
+            tracing::info!(?error, "ring admission: rebuilding the own view failed");
+            false
+        }
     }
 }
 
@@ -328,20 +349,29 @@ fn ring_retry_deadline_ms(now_ms: u64, accepted_at_ms: u64) -> u64 {
         .min(accepted_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS))
 }
 
+/// A ring check refused `error`; `stale` names the side still behind when it
+/// could, and `refreshes` says what each refresh of a stale side did.
+struct RingRefusal<E> {
+    error: E,
+    stale: Option<RingStale>,
+    refreshes: Vec<(RingStale, RefreshOutcome)>,
+}
+
 /// Runs `check` until it passes, refreshing through `refresh` once each
 /// stale side it fails on, then pausing between checks, until
-/// `deadline_ms`, seen at `now_ms`; then `check`'s last error (see the
-/// module doc's "Stale authority"). A failure no refresh may help ends it
-/// at once.
+/// `deadline_ms`, seen at `now_ms`; then `check`'s last error with what the
+/// refreshes did (see the module doc's "Stale authority"). A failure no
+/// refresh may help ends it at once.
 async fn check_refreshing<T, E>(
     refresh: &impl RingAuthorityRefresh,
     peer: RingPeer,
     now_ms: u64,
     deadline_ms: u64,
     mut check: impl FnMut() -> Result<T, RingLoadError<E>>,
-) -> Result<T, E> {
+) -> Result<T, RingRefusal<E>> {
     let deadline = Instant::now() + Duration::from_millis(deadline_ms.saturating_sub(now_ms));
     let mut refreshed: Vec<RingStale> = Vec::new();
+    let mut refreshes: Vec<(RingStale, RefreshOutcome)> = Vec::new();
     let mut pause = RING_RECHECK_PAUSE;
     loop {
         let failed = match check() {
@@ -349,11 +379,19 @@ async fn check_refreshing<T, E>(
             Err(failed) => failed,
         };
         let Some(stale) = failed.stale else {
-            return Err(failed.error);
+            return Err(RingRefusal {
+                error: failed.error,
+                stale: None,
+                refreshes,
+            });
         };
         let now = Instant::now();
         if now >= deadline {
-            return Err(failed.error);
+            return Err(RingRefusal {
+                error: failed.error,
+                stale: Some(stale),
+                refreshes,
+            });
         }
         if refreshed.contains(&stale) {
             tokio::time::sleep_until((now + pause).min(deadline)).await;
@@ -369,7 +407,10 @@ async fn check_refreshing<T, E>(
             }
         };
         // A refresh cut off at the deadline still leaves one last check.
-        let _ = tokio::time::timeout_at(deadline, refreshing).await;
+        let outcome = tokio::time::timeout_at(deadline, refreshing)
+            .await
+            .unwrap_or(RefreshOutcome::Failed);
+        refreshes.push((stale, outcome));
     }
 }
 
@@ -640,7 +681,8 @@ pub(crate) async fn prepare_ring(
             )
         },
     )
-    .await?;
+    .await
+    .map_err(|refused| refused.error)?;
     let now_ms = runtime_time_ms()?;
     let admission_secret = AudioAdmissionSecret::from_bytes(fresh_secret()?);
     let terms = RingTerms {
@@ -678,6 +720,16 @@ pub(crate) async fn prepare_ring(
     })
 }
 
+/// Logs why this device refused an incoming ring, and hands the error on.
+fn refused_ring(
+    error: AudioHandshakeError,
+    stale: Option<RingStale>,
+    refreshes: &[(RingStale, RefreshOutcome)],
+) -> AudioHandshakeError {
+    tracing::info!(%error, ?stale, ?refreshes, "ring admission: refused an incoming ring");
+    error
+}
+
 /// Admits a ring's `parameters` on the callee: they name this device as the
 /// answerer and one device of an accepted contact as the offerer, exactly as
 /// this device holds both now, and were stamped within the allowed clock
@@ -688,7 +740,8 @@ pub(super) fn admit_ring(
     local_device: &DeviceKeyBundle,
     parameters: AudioSessionParameters,
 ) -> Result<RingSnapshot, AudioHandshakeError> {
-    check_ring(app, local_account_id, local_device, parameters).map_err(|failed| failed.error)
+    check_ring(app, local_account_id, local_device, parameters)
+        .map_err(|failed| refused_ring(failed.error, failed.stale, &[]))
 }
 
 /// [`admit_ring`], refreshing through `refresh` a side it fails on as stale
@@ -707,7 +760,8 @@ pub(super) async fn admit_ring_refreshing(
     // or dialled, and a refresh dials only an endpoint this device stored for
     // the named device, never the hello's.
     if transport_endpoint != parameters.offerer.endpoint_id {
-        return Err(AudioHandshakeError::EndpointOrRoleMismatch);
+        let error = AudioHandshakeError::EndpointOrRoleMismatch;
+        return Err(refused_ring(error, None, &[]));
     }
     let offerer = parameters.context.offerer;
     let peer = RingPeer {
@@ -720,7 +774,7 @@ pub(super) async fn admit_ring_refreshing(
             (offerer.device_id, offerer.device_generation),
         ),
     };
-    let now_ms = unix_time_ms()?;
+    let now_ms = unix_time_ms().map_err(|error| refused_ring(error, None, &[]))?;
     check_refreshing(
         refresh,
         peer,
@@ -729,6 +783,7 @@ pub(super) async fn admit_ring_refreshing(
         || check_ring(app, local_account_id, local_device, parameters),
     )
     .await
+    .map_err(|refused| refused_ring(refused.error, refused.stale, &refused.refreshes))
 }
 
 /// The endpoint of `peer_account_id`'s device `device` in the manifest this
@@ -827,15 +882,18 @@ pub(super) async fn ring_responder(
     )
     .await?;
     if peer.endpoint_id() != snapshot.peer_entry.iroh_endpoint_id {
-        return Err(AudioHandshakeError::EndpointOrRoleMismatch);
+        let error = AudioHandshakeError::EndpointOrRoleMismatch;
+        return Err(refused_ring(error, None, &[]));
     }
     let responder = AudioSessionHello {
         ext: Default::default(),
         version: WireVersion::new(),
         role: HandshakeRole::RESPONDER,
         parameters: initiator.parameters,
-        connection_nonce: fresh_nonce(&mut OsEntropy)
-            .map_err(|_| AudioHandshakeError::Rejected("entropy unavailable"))?,
+        connection_nonce: fresh_nonce(&mut OsEntropy).map_err(|_| {
+            let error = AudioHandshakeError::Rejected("entropy unavailable");
+            refused_ring(error, None, &[])
+        })?,
     };
     let authority = snapshot.authority(app, local_account_id, local_device);
     Ok((
@@ -870,7 +928,10 @@ pub(super) fn prove_ring_responder(
         exporter,
         None,
     )
-    .map_err(|_| AudioHandshakeError::InvalidProof)
+    .map_err(|_| {
+        let error = AudioHandshakeError::InvalidProof;
+        refused_ring(error, None, &[])
+    })
 }
 
 /// Verifies the caller's proof of an admitted ring and grants the session.
@@ -885,8 +946,9 @@ pub(super) fn authorize_ring_initiator(
 ) -> Result<HubAudioAuthority, AudioHandshakeError> {
     let parameters = transcript.hello_transcript.initiator_hello.parameters;
     let snapshot = admit_ring(&app, local_account_id, &local_device, parameters)?;
+    let refuse = |error: AudioHandshakeError| refused_ring(error, None, &[]);
     if peer.endpoint_id() != snapshot.peer_entry.iroh_endpoint_id {
-        return Err(AudioHandshakeError::EndpointOrRoleMismatch);
+        return Err(refuse(AudioHandshakeError::EndpointOrRoleMismatch));
     }
     verify_audio_session_proof(
         parameters,
@@ -896,14 +958,14 @@ pub(super) fn authorize_ring_initiator(
         &snapshot.peer_manifest,
         proof,
     )
-    .map_err(|_| AudioHandshakeError::InvalidProof)?;
+    .map_err(|_| refuse(AudioHandshakeError::InvalidProof))?;
     let secret = proof
         .unsigned
         .admission_secret
         .as_ref()
-        .ok_or(AudioHandshakeError::InvalidProof)?;
+        .ok_or_else(|| refuse(AudioHandshakeError::InvalidProof))?;
     if derive_audio_admission_capability_id(secret) != parameters.admission_capability_id {
-        return Err(AudioHandshakeError::InvalidProof);
+        return Err(refuse(AudioHandshakeError::InvalidProof));
     }
     Ok(snapshot.authority(app, local_account_id, local_device))
 }

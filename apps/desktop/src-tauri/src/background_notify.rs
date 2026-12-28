@@ -2213,6 +2213,7 @@ mod watcher {
         android_background::start_notice_session(&state);
         let mut invalidations = state.subscribe_state_invalidations();
         let mut calls = state.subscribe_dm_call();
+        let mut turned_away = state.app().dm_calls().subscribe_turned_away();
         // The Lock setting the lock-screen call screen reads; Rust holds the truth.
         android_background::mirror_calls_require_unlock(state.lock_calls_require_unlock());
         runtime.spawn("background-notify", async move {
@@ -2220,6 +2221,18 @@ mod watcher {
             let mut current: Option<String> = None;
             loop {
                 tokio::select! {
+                    changed = turned_away.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        if matches!(
+                            *turned_away.borrow_and_update(),
+                            hub_app::RingTurnedAway::AnsweredElsewhere
+                                | hub_app::RingTurnedAway::Cancelled
+                        ) {
+                            crate::android_push::clear_cold_call();
+                        }
+                    }
                     received = invalidations.recv() => match received {
                         Ok(invalidation) => {
                             let Some(stay) = super::background_stay() else { continue };

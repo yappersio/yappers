@@ -282,6 +282,201 @@ async fn a_callee_device_dialed_late_hears_the_call_was_answered_elsewhere() {
     assert!(in_call(bob_desk.app.dm_calls().current()));
 }
 
+/// #8: a phone that wakes after another device accepted is dialed again
+/// during the late window and hears the call was answered elsewhere, without
+/// ever ringing or notifying; the winner's call and media continue.
+#[tokio::test(start_paused = true)]
+async fn a_phone_that_wakes_after_another_device_accepted_hears_answered_elsewhere_without_ringing()
+{
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob_desk = device(&network, 2, 21);
+    let bob_phone = device(&network, 2, 22);
+    network.go_offline(device_id(22));
+
+    let (alice_media, alice_io) = live_audio_media_channel();
+    let started = alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    view_until(&bob_desk, ringing).await;
+    let (_bob_media, bob_io) = live_audio_media_channel();
+    bob_desk
+        .app
+        .dm_calls()
+        .accept(started.call_id, bob_io)
+        .unwrap();
+    view_until(&alice, in_call).await;
+    view_until(&bob_desk, in_call).await;
+    assert!(bob_phone.app.dm_calls().current().is_none());
+    let dials_before = network.dials(device_id(22)).started;
+
+    network.go_online(device_id(22));
+    tokio::time::advance(REDIAL_UNREACHED).await;
+    let phone = records_until(&bob_phone, 1).await;
+    assert_eq!(phone[0].outcome, DmCallOutcome::AnsweredElsewhere);
+    assert_eq!(phone[0].call_id, started.call_id);
+    assert!(
+        bob_phone.app.dm_calls().current().is_none(),
+        "the late link never rang"
+    );
+    assert!(network.dials(device_id(22)).started > dials_before);
+    assert!(
+        !alice_media.is_stopped(),
+        "the winner's media keeps running"
+    );
+    assert!(in_call(alice.app.dm_calls().current()));
+    assert!(in_call(bob_desk.app.dm_calls().current()));
+
+    alice.app.dm_calls().hang_up();
+    records_until(&alice, 1).await;
+    assert!(alice_media.is_stopped());
+}
+
+/// #8: after the caller hung up, a phone that wakes in the next 15 s hears
+/// `Cancel` from a detached late notifier: it never rings, notifies or
+/// leaves a missed call, and the caller's slot and record are already free.
+#[tokio::test(start_paused = true)]
+async fn a_phone_that_wakes_after_the_caller_hung_up_hears_cancel_without_ringing() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob_desk = device(&network, 2, 21);
+    let bob_phone = device(&network, 2, 22);
+    network.go_offline(device_id(22));
+
+    let (_alice_media, alice_io) = live_audio_media_channel();
+    alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    view_until(&bob_desk, ringing).await;
+    alice.app.dm_calls().hang_up();
+    let caller = records_until(&alice, 1).await;
+    assert_eq!(caller[0].outcome, DmCallOutcome::Cancelled);
+    view_until(&alice, idle).await;
+    assert_eq!(
+        alice.app.dm_calls().join_space_voice(|| 7),
+        Ok(7),
+        "the late notifier holds no slot"
+    );
+    let dials_before = network.dials(device_id(22)).started;
+
+    network.go_online(device_id(22));
+    tokio::time::advance(REDIAL_UNREACHED).await;
+    timeout(WAIT, async {
+        loop {
+            if network.dials(device_id(22)).started > dials_before {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the late phone was dialed again");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        bob_phone.app.dm_calls().current().is_none(),
+        "the late link never rang"
+    );
+    assert!(
+        bob_phone.records.borrow().is_empty(),
+        "the late link left no missed call"
+    );
+}
+
+/// #8: the late notifier stops at 15 s and never dials a device whose
+/// authority was withdrawn.
+#[tokio::test(start_paused = true)]
+async fn late_ring_dialling_skips_withdrawn_devices_and_stops_after_15_seconds() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let _bob_phone = device(&network, 2, 21);
+    let bob_tablet = device(&network, 2, 22);
+    network.go_offline(device_id(21));
+    network.go_offline(device_id(22));
+
+    let (_alice_media, alice_io) = live_audio_media_channel();
+    alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    alice.app.dm_calls().hang_up();
+    assert_eq!(
+        records_until(&alice, 1).await[0].outcome,
+        DmCallOutcome::Cancelled
+    );
+    let phone_dials = network.dials(device_id(21)).started;
+    network.withdraw_device(device_id(21));
+    network.go_online(device_id(21));
+    let tablet_dials = network.dials(device_id(22)).started;
+
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(
+        network.dials(device_id(21)).started,
+        phone_dials,
+        "a withdrawn device is not dialed"
+    );
+    assert!(
+        network.dials(device_id(22)).started > tablet_dials,
+        "the remaining device is still dialed"
+    );
+
+    // The late window starts when the caller hung up (about 1 ms in).
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    network.go_online(device_id(22));
+    let after_window = network.dials(device_id(22)).started;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(
+        network.dials(device_id(22)).started,
+        after_window,
+        "nothing is dialed after the 15 s window"
+    );
+    assert!(
+        bob_tablet.records.borrow().is_empty(),
+        "no missed call was left"
+    );
+}
+
+/// #8: a push wake waiting for a late phone returns at once with
+/// `answered_elsewhere` when the call was answered on another device.
+#[tokio::test(start_paused = true)]
+async fn a_call_wake_ends_at_once_when_the_late_link_is_answered_elsewhere() {
+    let network = Arc::new(MemoryNetwork::default());
+    let alice = device(&network, 1, 11);
+    let bob_desk = device(&network, 2, 21);
+    let bob_phone = device(&network, 2, 22);
+    network.go_offline(device_id(22));
+    let wake = wake_network(&bob_phone, account(2)).await;
+    let woken = Instant::now();
+    let waker = tokio::spawn(async move {
+        wake.handle_push_wake(hub_core::push::PushWakeClass::CALL, Duration::from_secs(25))
+            .await
+    });
+    tokio::task::yield_now().await;
+
+    let (_alice_media, alice_io) = live_audio_media_channel();
+    let started = alice.app.dm_calls().start(account(2), alice_io).unwrap();
+    view_until(&bob_desk, ringing).await;
+    let (_bob_media, bob_io) = live_audio_media_channel();
+    bob_desk
+        .app
+        .dm_calls()
+        .accept(started.call_id, bob_io)
+        .unwrap();
+    view_until(&alice, in_call).await;
+    network.go_online(device_id(22));
+    tokio::time::advance(REDIAL_UNREACHED).await;
+    let outcome = timeout(WAIT, waker)
+        .await
+        .expect("the wake never ended")
+        .unwrap();
+    assert!(outcome.incoming_call.is_none());
+    assert!(outcome.answered_elsewhere);
+    assert!(!outcome.cancelled);
+    assert!(!outcome.timed_out);
+    assert!(
+        woken.elapsed() < crate::push_registration::transport::CALL_RING_WAIT,
+        "the wake ended before its no-ring wait: {:?}",
+        woken.elapsed()
+    );
+    assert!(in_call(alice.app.dm_calls().current()));
+
+    alice.app.dm_calls().hang_up();
+    records_until(&alice, 1).await;
+}
+
 #[tokio::test]
 async fn exact_owner_mutations_cannot_hang_up_or_accept_a_replacement_call() {
     let network = Arc::new(MemoryNetwork::default());

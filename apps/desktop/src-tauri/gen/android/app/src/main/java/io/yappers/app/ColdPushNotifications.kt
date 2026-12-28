@@ -55,13 +55,21 @@ internal object ColdPushNotifications {
         val locale = c.getSharedPreferences("voice_ui", 0).getString("locale", null)
         return NativeLocale.context(c, locale)
     }
-    private fun permitted(c: Context): Boolean = AndroidPushBridge.enabled(c) &&
-        prefs(c).getBoolean("pushNotifyEnabled", true) && !prefs(c).getBoolean("pushDoNotDisturb", false) &&
-        (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) &&
-        manager(c).areNotificationsEnabled()
-
     @Synchronized fun show(c: Context, wakeClass: Int, label: String? = null, routed: Boolean = false, slot: String? = null): Boolean {
-        if (!permitted(c) || wakeClass !in 1..2) return false
+        val outcome = showOutcomeLocked(c, wakeClass, label, routed, slot)
+        return outcome == "shown" || outcome == "shown_plain"
+    }
+
+    @Synchronized fun showOutcome(c: Context, wakeClass: Int, label: String? = null, routed: Boolean = false, slot: String? = null): String =
+        showOutcomeLocked(c, wakeClass, label, routed, slot)
+
+    private fun showOutcomeLocked(c: Context, wakeClass: Int, label: String? = null, routed: Boolean = false, slot: String? = null): String {
+        if (wakeClass !in 1..2) return "invalid_wake"
+        if (!AndroidPushBridge.enabled(c)) return "push_off"
+        if (!prefs(c).getBoolean("pushNotifyEnabled", true)) return "notifications_off"
+        if (prefs(c).getBoolean("pushDoNotDisturb", false)) return "do_not_disturb"
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return "permission_missing"
+        if (!manager(c).areNotificationsEnabled()) return "notifications_blocked"
         val routedSlot = slot?.takeIf(PushPayload::isSlot)
         val copy = strings(c)
         val calls = wakeClass == 2
@@ -82,7 +90,7 @@ internal object ColdPushNotifications {
             NotificationChannel(channel, copy.getString(if (calls) R.string.locked_call_title else R.string.push_new_message),
                 if (calls) NotificationManager.IMPORTANCE_HIGH
                 else if (sounds) NotificationManager.IMPORTANCE_DEFAULT else NotificationManager.IMPORTANCE_LOW))
-        if (manager(c).getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return false
+        if (manager(c).getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return "channel_blocked"
         val genericTitle = copy.getString(R.string.app_name)
         val title = when {
             routed -> routedText!!
@@ -110,7 +118,12 @@ internal object ColdPushNotifications {
                 .setContentIntent(open).setAutoCancel(true)
                 .setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setPublicVersion(public).build()
-            return try { manager(c).notify(ROUTED_TAG, noticeId, notice); true } catch (_: SecurityException) { false }
+            return try { manager(c).notify(ROUTED_TAG, noticeId, notice); "shown" }
+            catch (_: SecurityException) { "notify_denied" }
+            catch (error: RuntimeException) {
+                Log.w("HubPush", "The notification was refused", error)
+                "notify_failed"
+            }
         }
         if (!calls) {
             val body = routedText ?: copy.getString(R.string.push_new_message)
@@ -120,10 +133,15 @@ internal object ColdPushNotifications {
             // A routed message sits beside the generic hint, which an unlock of the active
             // account retires without touching another account's notice.
             val tag = if (noticeSlot != null) ROUTED_TAG else MESSAGE_TAG
-            return try { manager(c).notify(tag, noticeId, notice); true } catch (_: SecurityException) { false }
+            return try { manager(c).notify(tag, noticeId, notice); "shown" }
+            catch (_: SecurityException) { "notify_denied" }
+            catch (error: RuntimeException) {
+                Log.w("HubPush", "The notification was refused", error)
+                "notify_failed"
+            }
         }
         val receipt = ColdCallReceipt(UUID.randomUUID().toString(), SystemClock.elapsedRealtime(), boot(c))
-        if (receipt.boot < 0 || !save(c, receipt)) return false
+        if (receipt.boot < 0 || !save(c, receipt)) return "receipt_failed"
         fun screen(accept: Boolean) = PendingIntent.getActivity(c, if (accept) ID + 2 else ID + 1,
             Intent(c, LockedCallActivity::class.java).putExtra(COLD, true).putExtra(ACCEPT, accept)
                 .putExtra(LockedCallActivity.TOKEN, receipt.token)
@@ -139,15 +157,24 @@ internal object ColdPushNotifications {
             // system then shows a heads-up notice, but it refuses a CallStyle notice that has none.
             .setFullScreenIntent(openCall, true)
         val notice = builder.setPublicVersion(public).build()
-        return try { manager(c).notify(CALL_TAG, ID, notice); true }
-        catch (_: SecurityException) { dismiss(c, receipt.token); false }
+        return try { manager(c).notify(CALL_TAG, ID, notice); "shown" }
+        catch (_: SecurityException) { dismiss(c, receipt.token); "notify_denied" }
         catch (error: IllegalArgumentException) {
             // A call must ring whatever the system thinks of its style, and never end the process.
             Log.w("HubPush", "The call notice was refused; showing it plain", error)
             // A tap opens the ring screen, which has both answers.
             val plain = builder.setStyle(null).build()
-            try { manager(c).notify(CALL_TAG, ID, plain); true }
-            catch (_: RuntimeException) { dismiss(c, receipt.token); false }
+            try { manager(c).notify(CALL_TAG, ID, plain); "shown_plain" }
+            catch (error: RuntimeException) {
+                Log.w("HubPush", "The plain call notice was refused", error)
+                dismiss(c, receipt.token)
+                "notify_failed"
+            }
+        }
+        catch (error: RuntimeException) {
+            Log.w("HubPush", "The call notice was refused", error)
+            dismiss(c, receipt.token)
+            "notify_failed"
         }
     }
     @Synchronized fun ringing(c: Context, token: String): Boolean {
@@ -174,6 +201,8 @@ internal object ColdPushNotifications {
     }
     /** The live ring shows itself now: its cold stand-in goes, unless the user accepted it already. */
     @Synchronized fun clearCall(c: Context) { read(c)?.takeIf { !it.pending }?.let { dismiss(c, it.token) } }
+    /** The call was answered elsewhere or cancelled: its cold stand-in goes even if an accept was pending. */
+    @Synchronized fun endCall(c: Context) { read(c)?.let { dismiss(c, it.token) } }
     /** Retire only the generic message hint; a pending cold call has its own lifetime. */
     @Synchronized fun clearMessage(c: Context) { manager(c).cancel(MESSAGE_TAG, ID) }
     @Synchronized fun clear(c: Context) {

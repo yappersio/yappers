@@ -11,6 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.After
+import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -100,7 +101,7 @@ class ColdPushNotificationTest {
         assertEquals("Gelen arama", n.publicVersion.extras.getString(Notification.EXTRA_TITLE))
         assertEquals(Notification.VISIBILITY_PUBLIC, n.visibility)
         assertTrue(n.actions.size >= 2)
-        if (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()) assertNotNull(n.fullScreenIntent)
+        assertNotNull(n.fullScreenIntent)
         val receipt = token()
         assertTrue(ColdPushNotifications.ringing(context, receipt))
         ColdPushDismissReceiver().onReceive(context, Intent(ColdPushNotifications.DISMISS).putExtra(LockedCallActivity.TOKEN, receipt))
@@ -131,6 +132,31 @@ class ColdPushNotificationTest {
             ColdPushDismissReceiver().onReceive(context, Intent(ColdPushNotifications.DISMISS).putExtra(LockedCallActivity.TOKEN, token()))
             instrumentation.waitForIdleSync()
             assertTrue("Decline closes the native screen without starting the core", activity.isFinishing || activity.isDestroyed)
+        }
+    }
+
+    @Test fun callNoticePostsWhenFullScreenPermissionIsMissing() {
+        if (Build.VERSION.SDK_INT < 34) return
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val wasAllowed = manager.canUseFullScreenIntent()
+        fun appOp(mode: String) {
+            val command = instrumentation.uiAutomation.executeShellCommand(
+                "appops set ${context.packageName} USE_FULL_SCREEN_INTENT $mode")
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(command).use { it.readBytes() }
+            SystemClock.sleep(100)
+        }
+        try {
+            if (wasAllowed) runCatching { appOp("ignore") }
+            assumeFalse("The full-screen permission could not be removed for this test",
+                manager.canUseFullScreenIntent())
+            assertTrue(deliverPush(context, mapOf("w" to "2"), false))
+            val n = notice(ColdPushNotifications.CALL_TAG)
+            assertNotNull(n.fullScreenIntent)
+            assertEquals(Notification.CATEGORY_CALL, n.category)
+            assertTrue(n.actions.size >= 2)
+            assertTrue(ColdPushNotifications.ringing(context, token()))
+        } finally {
+            runCatching { appOp(if (wasAllowed) "allow" else "default") }
         }
     }
 

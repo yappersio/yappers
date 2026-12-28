@@ -220,6 +220,10 @@ pub struct PushWakeResponse {
     fetched_items: u32,
     pub(crate) incoming_call: Option<PushIncomingCall>,
     timed_out: bool,
+    /// The call this wake watched was answered on another device before it rang here.
+    answered_elsewhere: bool,
+    /// The call this wake watched was cancelled before it rang here.
+    cancelled: bool,
     /// The app password seals the keys: nothing could be fetched or shown.
     keys_sealed: bool,
 }
@@ -230,6 +234,11 @@ impl PushWakeResponse {
     pub(crate) const fn handled(&self) -> bool {
         !self.timed_out && !self.keys_sealed
     }
+    /// Whether a call this wake watched ended without ringing here, so native call UI must end.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) const fn call_ended_elsewhere(&self) -> bool {
+        self.answered_elsewhere || self.cancelled
+    }
 }
 fn elapsed_ms(started: tokio::time::Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
@@ -239,6 +248,8 @@ impl From<PushWakeOutcome> for PushWakeResponse {
         Self {
             fetched_items: value.fetched_items,
             timed_out: value.timed_out,
+            answered_elsewhere: value.answered_elsewhere,
+            cancelled: value.cancelled,
             keys_sealed: false,
             incoming_call: value.incoming_call.map(|call| PushIncomingCall {
                 call_id: encode_id(call.call_id.as_bytes()),

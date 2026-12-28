@@ -63,6 +63,8 @@ struct MemoryDevice {
     device_id: DeviceId,
     app: Weak<HubApp>,
     online: bool,
+    /// The device's authority was withdrawn: it is no longer a ring target.
+    withdrawn: bool,
     /// The device runs a build without the call protocol (D7).
     lacks_call_protocol: bool,
     /// Holds the caller's side of a ring to this device back until notified.
@@ -95,6 +97,7 @@ impl MemoryNetwork {
             device_id,
             app: Arc::downgrade(app),
             online: true,
+            withdrawn: false,
             lacks_call_protocol: false,
             held_dial: None,
             silence: Duration::ZERO,
@@ -141,6 +144,11 @@ impl MemoryNetwork {
                 device.online = true;
             }
         }
+    }
+
+    /// Withdraws `device_id`'s authority: it is no longer a ring target.
+    pub(crate) fn withdraw_device(&self, device_id: DeviceId) {
+        self.change(device_id, |device| device.withdrawn = true);
     }
 
     /// Makes `device_id` refuse the call protocol, as a build without it
@@ -272,12 +280,12 @@ impl MemoryTransport {
             .max()
     }
 
-    /// Every device of `peer_account_id`, online or not.
+    /// Every active device of `peer_account_id`, online or not.
     pub(super) fn targets(&self, peer_account_id: AccountId) -> Vec<RingTarget> {
         self.network
             .devices()
             .iter()
-            .filter(|device| device.account_id == peer_account_id)
+            .filter(|device| device.account_id == peer_account_id && !device.withdrawn)
             .map(|device| RingTarget::Memory(device.device_id))
             .collect()
     }
@@ -290,6 +298,14 @@ impl MemoryTransport {
         device_id: DeviceId,
         video: bool,
     ) -> Result<RingSession, RingDialFailure> {
+        if self
+            .network
+            .devices()
+            .iter()
+            .any(|device| device.device_id == device_id && device.withdrawn)
+        {
+            return Err(RingDialFailure::Unreachable);
+        }
         let _dialing = Dialing::start(&self.network, device_id);
         let silence = self
             .network

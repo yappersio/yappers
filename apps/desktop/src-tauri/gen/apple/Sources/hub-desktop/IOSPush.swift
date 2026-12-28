@@ -324,6 +324,15 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
         return
       }
       guard self.calls[uuid] == "" else { return }
+      // The call ended before it rang here: end the placeholder now, not after its wait.
+      if value["answeredElsewhere"] as? Bool == true {
+        self.end(uuid, reason: .answeredElsewhere)
+        return
+      }
+      if value["cancelled"] as? Bool == true {
+        self.end(uuid, reason: .remoteEnded)
+        return
+      }
       let call = value["incomingCall"] as? [String: Any]
       let id = call?["callId"] as? String
       if self.enabled, let id,
@@ -381,6 +390,12 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     UIApplication.shared.applicationState == .active && waiting[uuid] == nil && !pendingEnds.contains(uuid)
   }
   private func callChanged(_ state: [String: Any]) {
+    if state["answeredElsewhere"] as? Bool == true || state["cancelled"] as? Bool == true {
+      let reason: CXCallEndedReason = state["answeredElsewhere"] as? Bool == true
+        ? .answeredElsewhere : .remoteEnded
+      for (uuid, id) in calls where id.isEmpty { end(uuid, reason: reason) }
+      return
+    }
     let id = state["callId"] as? String
     ringing = state["ringing"] as? Bool == true ? id : nil
     for (uuid, existing) in calls where !existing.isEmpty && existing != id { end(uuid, reason: .remoteEnded) }

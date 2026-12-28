@@ -30,6 +30,10 @@ pub struct PushWakeOutcome {
     pub incoming_call: Option<DmCallView>,
     /// The native callback's shorter execution budget ended.
     pub timed_out: bool,
+    /// The call this wake watched was answered on another device before it rang here.
+    pub answered_elsewhere: bool,
+    /// The call this wake watched was cancelled before it rang here.
+    pub cancelled: bool,
 }
 /// The longest a MESSAGE wake keeps its native caller's push thread.
 pub(crate) const MESSAGE_WAKE_CAP: Duration = Duration::from_secs(8);
@@ -174,6 +178,8 @@ impl PushNetwork {
             fetched_items,
             incoming_call: None,
             timed_out,
+            answered_elsewhere: false,
+            cancelled: false,
         }
     }
 
@@ -193,6 +199,7 @@ impl PushNetwork {
         let mut turned_away = self.app.dm_calls().subscribe_turned_away();
         tokio::pin!(fetch, ring);
         let mut fetched = None;
+        let mut turned_away_reason = crate::dm_call::RingTurnedAway::None;
         let incoming_call = loop {
             tokio::select! {
                 biased;
@@ -201,6 +208,7 @@ impl PushNetwork {
                 // The call came and is not to ring here: nothing is left to wait for.
                 Ok(()) = turned_away.changed() => {
                     fetched.get_or_insert((0, false));
+                    turned_away_reason = *turned_away.borrow_and_update();
                     break None;
                 }
                 () = tokio::time::sleep_until(deadline) => break None,
@@ -209,10 +217,15 @@ impl PushNetwork {
         let (fetched_items, timed_out) = fetched.unwrap_or((0, true));
         // A ring that is here shows itself: the caller needs no notice in its place.
         let timed_out = timed_out && incoming_call.is_none();
+        let answered_elsewhere =
+            turned_away_reason == crate::dm_call::RingTurnedAway::AnsweredElsewhere;
+        let cancelled = turned_away_reason == crate::dm_call::RingTurnedAway::Cancelled;
         if incoming_call.is_none() {
             tracing::info!(
                 fetched = fetched_items,
                 timed_out,
+                answered_elsewhere,
+                cancelled,
                 waited_ms = millis(started.elapsed()),
                 "push: call wake ended without a ring"
             );
@@ -221,6 +234,8 @@ impl PushNetwork {
             fetched_items,
             incoming_call,
             timed_out,
+            answered_elsewhere,
+            cancelled,
         }
     }
 

@@ -68,10 +68,32 @@ pub(crate) fn listen_app_lock(app: &AppHandle) {
 /// account's calls. The task ends with the runtime.
 pub(crate) fn spawn(app: AppHandle, runtime: &Arc<AccountRuntime>) {
     let mut calls = runtime.state().subscribe_dm_call();
+    let mut turned_away = runtime.state().app().dm_calls().subscribe_turned_away();
     changed(&app);
     runtime.spawn("ios-callkit", async move {
-        while calls.changed().await.is_ok() {
-            changed(&app);
+        loop {
+            tokio::select! {
+                result = calls.changed() => {
+                    if result.is_err() {
+                        return;
+                    }
+                    changed(&app);
+                }
+                result = turned_away.changed() => {
+                    if result.is_err() {
+                        return;
+                    }
+                    match *turned_away.borrow_and_update() {
+                        hub_app::RingTurnedAway::AnsweredElsewhere => {
+                            crate::ios_push::deliver(0, json!({"answeredElsewhere": true}));
+                        }
+                        hub_app::RingTurnedAway::Cancelled => {
+                            crate::ios_push::deliver(0, json!({"cancelled": true}));
+                        }
+                        hub_app::RingTurnedAway::None | hub_app::RingTurnedAway::Refused => {}
+                    }
+                }
+            }
         }
     });
 }
