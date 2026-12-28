@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.content.ContextCompat
@@ -134,9 +135,20 @@ internal object ColdPushNotifications {
         builder.setContentIntent(openCall).setDeleteIntent(decline).setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX).setOngoing(true).setTimeoutAfter(ColdCallReceipt.TTL_MS)
             .setStyle(NotificationCompat.CallStyle.forIncomingCall(Person.Builder().setName(title).build(), decline, screen(true)))
-        if (Build.VERSION.SDK_INT < 34 || manager(c).canUseFullScreenIntent()) builder.setFullScreenIntent(openCall, true)
+            // Set even without the permission, which Play installs lack on Android 14 and later: the
+            // system then shows a heads-up notice, but it refuses a CallStyle notice that has none.
+            .setFullScreenIntent(openCall, true)
         val notice = builder.setPublicVersion(public).build()
-        return try { manager(c).notify(CALL_TAG, ID, notice); true } catch (_: SecurityException) { dismiss(c, receipt.token); false }
+        return try { manager(c).notify(CALL_TAG, ID, notice); true }
+        catch (_: SecurityException) { dismiss(c, receipt.token); false }
+        catch (error: IllegalArgumentException) {
+            // A call must ring whatever the system thinks of its style, and never end the process.
+            Log.w("HubPush", "The call notice was refused; showing it plain", error)
+            // A tap opens the ring screen, which has both answers.
+            val plain = builder.setStyle(null).build()
+            try { manager(c).notify(CALL_TAG, ID, plain); true }
+            catch (_: RuntimeException) { dismiss(c, receipt.token); false }
+        }
     }
     @Synchronized fun ringing(c: Context, token: String): Boolean {
         val r = read(c) ?: return false

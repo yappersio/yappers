@@ -321,8 +321,8 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
       .setOnlyAlertOnce(replacement || PushNoticePolicy.onlyAlertOnce(call, silent))
     if (call != null) {
       builder.setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_MAX).setOngoing(true).setTimeoutAfter(RING_TIMEOUT_MS)
-      val native = activity.getSystemService(NotificationManager::class.java)
-      if (Build.VERSION.SDK_INT < 34 || native.canUseFullScreenIntent()) builder.setFullScreenIntent(pending, true)
+      // Without the permission (Android 14 and later) the system shows a heads-up notice instead.
+      builder.setFullScreenIntent(pending, true)
     } else if (silent || replacement) builder.setSilent(true) else if (Build.VERSION.SDK_INT < 26) builder.setDefaults(Notification.DEFAULT_SOUND)
     val notice = builder.build()
     if (call != null) notice.flags = notice.flags or Notification.FLAG_INSISTENT
