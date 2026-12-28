@@ -736,6 +736,9 @@
     min-inline-size:0;
     min-block-size:0;
   }
+  /* A canvas is stretched to its box by default. */
+  .call-tile-body > canvas,
+  .call-tile-canvas > canvas,
   .call-tile-body video {
     object-fit:cover;
   }
