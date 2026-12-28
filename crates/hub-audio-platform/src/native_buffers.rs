@@ -13,6 +13,7 @@ pub struct NativeAudioBuffers {
     capture: CallbackRing,
     playback: CallbackRing,
     fault: AtomicU8,
+    capture_buffers: AtomicU64,
 }
 impl Default for NativeAudioBuffers {
     fn default() -> Self {
@@ -25,9 +26,13 @@ impl NativeAudioBuffers {
             capture: CallbackRing::new(9_600),
             playback: CallbackRing::new(9_600),
             fault: AtomicU8::new(0),
+            capture_buffers: AtomicU64::new(0),
         }
     }
     pub fn capture_pcm16(&self, samples: &[i16]) {
+        if !samples.is_empty() {
+            self.capture_buffers.fetch_add(1, Ordering::Relaxed);
+        }
         self.capture.push_interleaved_mono(samples, 1);
     }
     pub fn playback_pcm16(&self, samples: &mut [i16]) {
@@ -65,6 +70,9 @@ impl NativeAudioBuffers {
             capture_samples_dropped: capture.dropped,
             playback_samples_dropped: playback.dropped,
             playback_samples_missing: playback.missing,
+            capture_buffers: self.capture_buffers.load(Ordering::Relaxed),
+            interruptions: 0,
+            route_changes: 0,
         }
     }
 }
@@ -255,6 +263,16 @@ mod tests {
         for callback in callbacks {
             callback.join().unwrap();
         }
+    }
+
+    #[test]
+    fn native_capture_buffers_are_counted_for_the_stall_watchdog() {
+        let io = NativeAudioBuffers::new();
+        assert_eq!(io.report().capture_buffers, 0);
+        io.capture_pcm16(&[]);
+        io.capture_pcm16(&[0_i16; 960]);
+        io.capture_pcm16(&[0_i16; 480]);
+        assert_eq!(io.report().capture_buffers, 2);
     }
 
     #[test]

@@ -52,6 +52,12 @@ pub struct AudioCallbackReport {
     pub capture_samples_dropped: u64,
     pub playback_samples_dropped: u64,
     pub playback_samples_missing: u64,
+    /// Native capture buffers delivered by the device callback.
+    pub capture_buffers: u64,
+    /// Native audio session interruptions seen by the stream (iOS).
+    pub interruptions: u64,
+    /// Native audio route changes seen by the stream (iOS).
+    pub route_changes: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -348,6 +354,7 @@ impl DesktopAudioStreams {
             capture_samples_dropped: capture.dropped,
             playback_samples_dropped: playback.dropped,
             playback_samples_missing: playback.missing,
+            ..AudioCallbackReport::default()
         }
     }
 }

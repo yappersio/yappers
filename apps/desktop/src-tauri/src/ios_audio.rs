@@ -7,6 +7,7 @@ use std::{
         Arc, Mutex, OnceLock, Weak,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use hub_app::LiveAudioMediaHandle;
@@ -19,6 +20,9 @@ use crate::{
     mobile_audio_commands::MobileAudioState,
     voice_audio::{VoiceAudioError, VoiceAudioPurpose, VoiceDeviceSelection},
 };
+
+/// A running, unmuted VoiceProcessingIO stream that gives no buffer for this long faults.
+pub(crate) const CAPTURE_STALL_TIMEOUT: Duration = Duration::from_secs(2);
 
 type PcmCapture = unsafe extern "C" fn(*const c_void, *const i16, u32);
 type PcmPlayback = unsafe extern "C" fn(*const c_void, *mut i16, u32);
@@ -38,6 +42,8 @@ unsafe extern "C" {
     fn yappers_voice_close(handle: *mut c_void);
     fn yappers_voice_set_speaker(handle: *mut c_void, speaker: bool) -> i32;
     fn yappers_voice_route(handle: *mut c_void) -> i32;
+    fn yappers_voice_running(handle: *mut c_void) -> bool;
+    fn yappers_voice_stats(handle: *mut c_void, interruptions: *mut u64, route_changes: *mut u64);
 }
 
 unsafe extern "C" fn capture(context: *const c_void, data: *const i16, len: u32) {
@@ -297,7 +303,21 @@ impl AudioWorkerStreams for IosNativeStreams {
         self.io.fault()
     }
     fn callback_report(&self) -> AudioCallbackReport {
-        self.io.report()
+        let mut report = self.io.report();
+        // SAFETY: the native handle lives while this stream is open; the counters are atomics.
+        unsafe {
+            yappers_voice_stats(
+                self.handle.as_ptr(),
+                &mut report.interruptions,
+                &mut report.route_changes,
+            );
+        }
+        report
+    }
+    fn capture_stall_timeout(&self) -> Option<Duration> {
+        // SAFETY: the native handle lives while this stream is open; the flag is atomic.
+        // An interrupted stream, or one CallKit has not started yet, is no stalled one.
+        unsafe { yappers_voice_running(self.handle.as_ptr()) }.then_some(CAPTURE_STALL_TIMEOUT)
     }
 }
 impl Drop for IosNativeStreams {

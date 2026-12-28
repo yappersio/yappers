@@ -36,6 +36,12 @@ pub trait AudioWorkerStreams: Send + 'static {
     }
     fn fault(&self) -> Option<AudioStreamFault>;
     fn callback_report(&self) -> AudioCallbackReport;
+    /// A running, unmuted stream that delivers no capture buffer for this long faults; `None`
+    /// where the platform does not watch for a silent capture callback, or while the stream waits
+    /// for the system to let it run. Asked on every pass.
+    fn capture_stall_timeout(&self) -> Option<Duration> {
+        None
+    }
     /// Wakes `thread`, the worker, when capture samples land; a device without it wakes the
     /// worker only by its [`WORKER_TICK`] deadline.
     fn wake_on_capture(&self, _thread: thread::Thread) {}
@@ -241,6 +247,7 @@ fn run_worker(
     let max_capture_drain = usize::try_from(input_rate_hz / 1_000 * CAPTURE_DRAIN_MILLIS)
         .map_err(|_| DesktopAudioWorkerError::SampleRate)?;
     let started = Instant::now();
+    let mut counts = CaptureCounts::default();
     let result = pump(
         streams,
         bridge,
@@ -248,12 +255,14 @@ fn run_worker(
         &mut pipeline,
         max_capture_drain,
         started,
+        &mut counts,
     );
     // Logged however the worker ends: a failed device path is where the report matters most.
     log_pipeline_report(
         started.elapsed(),
         pipeline.report(),
         streams.callback_report(),
+        counts,
     );
     match result {
         Ok(()) => Ok(streams.pause()?),
@@ -270,6 +279,16 @@ fn tap_wanted(microphone: bool, worn: bool, muted_for: Option<Duration>, asked: 
     asked && microphone && !worn && muted_for.is_none_or(|muted| muted < TAP_MUTE_GRACE)
 }
 
+/// A pass this long after the one before means the process itself did not run.
+const HELD_PASS: Duration = Duration::from_millis(500);
+
+/// Capture frames the worker passed on or skipped for silence.
+#[derive(Clone, Copy, Default)]
+struct CaptureCounts {
+    captured_frames: u64,
+    muted_frames_skipped: u64,
+}
+
 /// Moves audio between the devices and the bridge until the worker stops or fails.
 fn pump(
     streams: &impl AudioWorkerStreams,
@@ -278,6 +297,7 @@ fn pump(
     pipeline: &mut DesktopAudioPipeline,
     max_capture_drain: usize,
     started: Instant,
+    counts: &mut CaptureCounts,
 ) -> Result<(), DesktopAudioWorkerError> {
     let mut next_timestamp_us = None;
     let mut last_timestamp_us = 0_u64;
@@ -294,6 +314,8 @@ fn pump(
         * CAPTURE_DRAIN_MILLIS as usize;
     let mut tap: Option<SystemTap> = None;
     let mut muted_since: Option<Instant> = None;
+    let mut last_capture_at = Instant::now();
+    let mut last_pass_at = last_capture_at;
     streams.wake_on_capture(thread::current());
 
     while !stop.load(Ordering::Acquire) && !bridge.is_stopped() {
@@ -304,6 +326,10 @@ fn pump(
             return Err(DesktopAudioWorkerError::StreamFault(fault));
         }
         let callback = streams.callback_report();
+        if callback.capture_buffers != previous_callback.capture_buffers {
+            // The clock is read here, in the worker loop, never in the device callback.
+            last_capture_at = Instant::now();
+        }
         if callback.capture_samples_dropped > previous_callback.capture_samples_dropped {
             discontinuous = true;
         }
@@ -315,6 +341,19 @@ fn pump(
         previous_callback = callback;
 
         let muted = bridge.is_muted();
+        // A process the system held still for a while saw no buffer, and none was lost.
+        let held = last_pass_at.elapsed() >= HELD_PASS;
+        last_pass_at = Instant::now();
+        match streams.capture_stall_timeout() {
+            Some(timeout) if !muted && !held => {
+                if last_capture_at.elapsed() >= timeout {
+                    return Err(DesktopAudioWorkerError::StreamFault(
+                        AudioStreamFault::DeviceUnavailable,
+                    ));
+                }
+            }
+            _ => last_capture_at = last_pass_at,
+        }
         let played = streams.drain_played(if muted { usize::MAX } else { max_played_drain });
         let told = played.is_some();
         if let Some(played) = played.filter(|_| microphone) {
@@ -352,6 +391,8 @@ fn pump(
                 }
                 let _ = pipeline.next_capture_frame();
                 let _ = references.take(ready);
+                counts.captured_frames = counts.captured_frames.saturating_add(1);
+                counts.muted_frames_skipped = counts.muted_frames_skipped.saturating_add(1);
             }
             discontinuous = true;
             next_timestamp_us = None;
@@ -363,6 +404,7 @@ fn pump(
                 let Some(pcm) = pipeline.next_capture_frame() else {
                     break;
                 };
+                counts.captured_frames = counts.captured_frames.saturating_add(1);
                 let reference = told.then(|| references.take(ready));
                 // Restarted from the clock, never behind the last frame's step.
                 let timestamp = *next_timestamp_us.get_or_insert_with(|| {
@@ -403,6 +445,7 @@ fn log_pipeline_report(
     elapsed: Duration,
     pipeline: crate::AudioPipelineReport,
     callback: AudioCallbackReport,
+    counts: CaptureCounts,
 ) {
     tracing::info!(
         duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
@@ -412,6 +455,10 @@ fn log_pipeline_report(
         callback_capture_dropped = callback.capture_samples_dropped,
         callback_playback_dropped = callback.playback_samples_dropped,
         callback_playback_missing = callback.playback_samples_missing,
+        captured_frames = counts.captured_frames,
+        frames_skipped_as_muted = counts.muted_frames_skipped,
+        interruptions = callback.interruptions,
+        route_changes = callback.route_changes,
         "media: audio pipeline report"
     );
 }
@@ -440,13 +487,15 @@ pub enum DesktopAudioWorkerError {
 mod tests {
     use super::*;
     use crate::{AudioSampleFormat, callback_ring::CallbackRing};
-    use std::sync::Mutex;
+    use std::sync::{Mutex, atomic::AtomicU64};
 
     struct FakeStreams {
         capture: Arc<CallbackRing>,
         /// `None` as on a phone, whose device does not tell what it played.
         played: Option<Arc<CallbackRing>>,
         selected: SelectedAudioDevices,
+        stall_timeout: Option<Duration>,
+        capture_buffers: Arc<AtomicU64>,
     }
 
     impl AudioWorkerStreams for FakeStreams {
@@ -475,7 +524,13 @@ mod tests {
             None
         }
         fn callback_report(&self) -> AudioCallbackReport {
-            AudioCallbackReport::default()
+            AudioCallbackReport {
+                capture_buffers: self.capture_buffers.load(Ordering::Relaxed),
+                ..AudioCallbackReport::default()
+            }
+        }
+        fn capture_stall_timeout(&self) -> Option<Duration> {
+            self.stall_timeout
         }
         fn wake_on_capture(&self, thread: thread::Thread) {
             self.capture.wake_on_push(thread);
@@ -488,6 +543,7 @@ mod tests {
         frames: Arc<Mutex<Vec<(u64, bool)>>>,
         /// Each frame's sound and what the speakers played with it.
         heard: Arc<Mutex<Vec<Heard>>>,
+        failures: Arc<Mutex<Vec<String>>>,
     }
 
     type Heard = (Vec<i16>, Option<EchoReference>);
@@ -499,7 +555,9 @@ mod tests {
         fn is_stopped(&self) -> bool {
             false
         }
-        fn fail(&mut self, _error: &DesktopAudioWorkerError) {}
+        fn fail(&mut self, error: &DesktopAudioWorkerError) {
+            self.failures.lock().unwrap().push(error.to_string());
+        }
         fn submit_capture(&mut self, mut frame: DesktopAudioCaptureFrame) -> bool {
             let reference = frame.take_reference();
             self.heard
@@ -519,6 +577,8 @@ mod tests {
         FakeStreams {
             capture: Arc::clone(capture),
             played: played.map(Arc::clone),
+            stall_timeout: None,
+            capture_buffers: Arc::new(AtomicU64::new(0)),
             selected: SelectedAudioDevices {
                 input_device_id: Some("in".into()),
                 output_device_id: "out".into(),
@@ -621,6 +681,57 @@ mod tests {
         worker.shutdown().unwrap();
         let heard = bridge.heard.lock().unwrap();
         assert!(!heard.is_empty() && heard.iter().all(|(_, reference)| reference.is_none()));
+    }
+
+    #[test]
+    fn a_running_unmuted_stream_without_a_capture_buffer_faults_once() {
+        let capture = Arc::new(CallbackRing::new(48_000));
+        let mut fake = streams(&capture, None);
+        fake.stall_timeout = Some(Duration::from_millis(80));
+        let bridge = FakeBridge::default();
+        let worker = DesktopAudioWorker::spawn(fake, bridge.clone()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while bridge.failures.lock().unwrap().is_empty() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(bridge.failures.lock().unwrap().len(), 1);
+        assert!(matches!(
+            worker.shutdown(),
+            Err(DesktopAudioWorkerError::StreamFault(
+                AudioStreamFault::DeviceUnavailable
+            ))
+        ));
+        thread::sleep(Duration::from_millis(80));
+        assert_eq!(
+            bridge.failures.lock().unwrap().len(),
+            1,
+            "a stalled capture reports one fault"
+        );
+    }
+
+    #[test]
+    fn a_muted_or_still_capturing_stream_is_not_faulted_for_silence() {
+        let capture = Arc::new(CallbackRing::new(48_000));
+        let mut muted_streams = streams(&capture, None);
+        muted_streams.stall_timeout = Some(Duration::from_millis(60));
+        let muted_bridge = FakeBridge::default();
+        muted_bridge.muted.store(true, Ordering::Release);
+        let muted_worker = DesktopAudioWorker::spawn(muted_streams, muted_bridge.clone()).unwrap();
+        thread::sleep(Duration::from_millis(180));
+        assert!(muted_bridge.failures.lock().unwrap().is_empty());
+        muted_worker.shutdown().unwrap();
+
+        let mut delivering = streams(&capture, None);
+        let buffers = Arc::clone(&delivering.capture_buffers);
+        delivering.stall_timeout = Some(Duration::from_millis(80));
+        let bridge = FakeBridge::default();
+        let worker = DesktopAudioWorker::spawn(delivering, bridge.clone()).unwrap();
+        for _ in 0..7 {
+            thread::sleep(Duration::from_millis(30));
+            buffers.fetch_add(1, Ordering::Relaxed);
+        }
+        assert!(bridge.failures.lock().unwrap().is_empty());
+        worker.shutdown().unwrap();
     }
 
     /// The system's sound is heard only for a call that asked, by an open microphone.

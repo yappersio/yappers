@@ -2,6 +2,7 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <UIKit/UIKit.h>
 #include <stdatomic.h>
+#include <stdint.h>
 
 static atomic_bool callKitActive = false;
 static NSString *const callKitAudioChanged = @"YappersCallKitAudioChanged";
@@ -31,12 +32,14 @@ static UIApplicationState appState(void) {
     YappersFault fault;
     int16_t input[4096];
     BOOL wantsSpeaker;
-    BOOL started;
+    atomic_bool started;
     BOOL sessionActive;
     BOOL interrupted;
     BOOL resumeAfterInterruption;
     BOOL closed;
     BOOL callKitManaged;
+    atomic_uint_fast64_t interruptionsSeen;
+    atomic_uint_fast64_t routeChangesSeen;
 }
 @end
 
@@ -56,6 +59,9 @@ static UIApplicationState appState(void) {
 }
 - (void)interrupted:(NSNotification *)notification {
     NSNumber *kind = notification.userInfo[AVAudioSessionInterruptionTypeKey];
+    if (kind.unsignedIntegerValue == AVAudioSessionInterruptionTypeBegan) {
+        atomic_fetch_add(&interruptionsSeen, 1);
+    }
     UIApplicationState state = kind.unsignedIntegerValue == AVAudioSessionInterruptionTypeEnded
         ? appState() : UIApplicationStateInactive;
     @synchronized (self) {
@@ -110,6 +116,7 @@ static UIApplicationState appState(void) {
     }
 }
 - (void)routeChanged:(NSNotification *)notification {
+    atomic_fetch_add(&routeChangesSeen, 1);
     NSNumber *reason = notification.userInfo[AVAudioSessionRouteChangeReasonKey];
     if (reason.unsignedIntegerValue == AVAudioSessionRouteChangeReasonOverride) return;
     @synchronized (self) {
@@ -219,6 +226,8 @@ int32_t yappers_voice_open(bool speaker, bool directCall, const void *context, Y
     io->context = context; io->capture = capture; io->playback = playback; io->fault = fault;
     io->wantsSpeaker = speaker;
     io->callKitManaged = managed;
+    atomic_init(&io->interruptionsSeen, 0);
+    atomic_init(&io->routeChangesSeen, 0);
     if (![io applyRoute]) return 1;
     NSError *error = nil;
     [session setPreferredSampleRate:48000 error:&error];
@@ -330,6 +339,15 @@ int32_t yappers_voice_set_speaker(void *handle, bool speaker) {
         if (!applied) io->wantsSpeaker = previous;
         return applied ? 0 : 1;
     }
+}
+bool yappers_voice_running(void *handle) {
+    YappersVoiceIO *io = (__bridge YappersVoiceIO *)handle;
+    return atomic_load(&io->started);
+}
+void yappers_voice_stats(void *handle, uint64_t *interruptions, uint64_t *routeChanges) {
+    YappersVoiceIO *io = (__bridge YappersVoiceIO *)handle;
+    if (interruptions) *interruptions = io ? (uint64_t)atomic_load(&io->interruptionsSeen) : 0;
+    if (routeChanges) *routeChanges = io ? (uint64_t)atomic_load(&io->routeChangesSeen) : 0;
 }
 int32_t yappers_voice_route(void *handle) {
     YappersVoiceIO *io = (__bridge YappersVoiceIO *)handle;
