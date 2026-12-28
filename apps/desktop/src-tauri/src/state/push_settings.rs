@@ -231,6 +231,9 @@ impl PushWakeResponse {
         !self.timed_out && !self.keys_sealed
     }
 }
+fn elapsed_ms(started: tokio::time::Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
 impl From<PushWakeOutcome> for PushWakeResponse {
     fn from(value: PushWakeOutcome) -> Self {
         Self {
@@ -370,18 +373,28 @@ impl DesktopState {
         );
         if self.app_password_keys_sealed() {
             tracing::info!("push: wake left to the cold notice, the keys are sealed");
+            if class == PushWakeClass::CALL {
+                let network_ready_ms: Option<u64> = None;
+                tracing::info!(
+                    network_ready_ms = ?network_ready_ms,
+                    "push: call wake ended without a ring"
+                );
+            }
             return PushWakeResponse {
                 keys_sealed: true,
                 ..PushWakeOutcome::default().into()
             };
         }
+        let started = tokio::time::Instant::now();
         let mut changed = self.push_settings.network_changed.subscribe();
-        let deadline = tokio::time::Instant::now() + budget;
+        let deadline = started + budget;
+        let mut network_ready_ms = None;
         let outcome = tokio::time::timeout_at(deadline, async {
             loop {
                 changed.borrow_and_update();
                 let (generation, _, context) = self.push_network_context().await;
                 if let Some(context) = context {
+                    network_ready_ms.get_or_insert_with(|| elapsed_ms(started));
                     let outcome = context
                         .handle_push_wake(
                             class,
@@ -404,10 +417,28 @@ impl DesktopState {
             timed_out: true,
             ..PushWakeOutcome::default()
         });
+        if class == PushWakeClass::CALL
+            && outcome.incoming_call.is_none()
+            && network_ready_ms.is_none()
+        {
+            tracing::info!(
+                fetched = outcome.fetched_items,
+                timed_out = outcome.timed_out,
+                network_ready_ms = ?network_ready_ms,
+                "push: call wake ended without a ring"
+            );
+        }
         tracing::info!(
+            class = if class == PushWakeClass::CALL {
+                "call"
+            } else {
+                "message"
+            },
             fetched = outcome.fetched_items,
             timed_out = outcome.timed_out,
             incoming_call = outcome.incoming_call.is_some(),
+            network_ready_ms = ?network_ready_ms,
+            waited_ms = elapsed_ms(started),
             "push: wake handled, mailbox fetched"
         );
         outcome.into()

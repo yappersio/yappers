@@ -180,8 +180,9 @@ impl PushNetwork {
     /// Fetches once and waits for the ring the push announced, which the caller dials directly:
     /// the mailbox never carries it. A ring that is here already ends the wait at once.
     async fn handle_call_wake(&self, budget: Duration) -> PushWakeOutcome {
+        let started = tokio::time::Instant::now();
         let budget = budget.min(CALL_RING_WAIT);
-        let deadline = tokio::time::Instant::now() + budget;
+        let deadline = started + budget;
         let fetch = async {
             match &self.poll {
                 Some(poll) => bounded_fetch(poll.poll_now(), budget).await,
@@ -206,11 +207,20 @@ impl PushNetwork {
             }
         };
         let (fetched_items, timed_out) = fetched.unwrap_or((0, true));
+        // A ring that is here shows itself: the caller needs no notice in its place.
+        let timed_out = timed_out && incoming_call.is_none();
+        if incoming_call.is_none() {
+            tracing::info!(
+                fetched = fetched_items,
+                timed_out,
+                waited_ms = millis(started.elapsed()),
+                "push: call wake ended without a ring"
+            );
+        }
         PushWakeOutcome {
             fetched_items,
             incoming_call,
-            // A ring that is here shows itself: the caller needs no notice in its place.
-            timed_out: timed_out && incoming_call.is_none(),
+            timed_out,
         }
     }
 
@@ -229,6 +239,10 @@ impl PushNetwork {
             .ok()
             .and_then(|call| *call)
     }
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 pub(super) async fn bounded_fetch(

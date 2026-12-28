@@ -115,6 +115,8 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
   private var pendingEnds = Set<UUID>()
   /// The call that rings here now, as Rust last told; nil without one.
   private var ringing: String?
+  /// The longest an answered placeholder lives without its live ring, from the push.
+  private static let answeredPlaceholderWait: TimeInterval = 30
   /// M3: route tags whose wake belonged to another account, with that account's slot. Their
   /// system alerts are never taken for the active account's, and a tap opens their own slot.
   private var routedSlots: [String: String] = [:]
@@ -291,6 +293,7 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
   func pushRegistry(_ registry: PKPushRegistry, didReceiveIncomingPushWith payload: PKPushPayload,
     for type: PKPushType, completion: @escaping () -> Void) {
     let uuid = UUID()
+    let pushedAt = Date()
     let update = CXCallUpdate()
     update.localizedCallerName = "Yappers"
     update.remoteHandle = CXHandle(type: .generic, value: "Yappers")
@@ -320,18 +323,32 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
         self.routedNotice(value["label"] as? String ?? "", slot: value["slot"] as? String, call: true) {}
         return
       }
-      guard self.calls[uuid] != nil else { return }
-      guard self.enabled, let call = value["incomingCall"] as? [String: Any], let id = call["callId"] as? String,
+      guard self.calls[uuid] == "" else { return }
+      let call = value["incomingCall"] as? [String: Any]
+      let id = call?["callId"] as? String
+      if self.enabled, let id,
         !self.calls.contains(where: { $0.key != uuid && $0.value == id }),
-        !self.ringsOnScreen(uuid) else {
-        self.end(uuid, reason: .remoteEnded); return
+        !self.ringsOnScreen(uuid) {
+        self.calls[uuid] = id
+        if self.pendingEnds.contains(uuid) {
+          self.callAction("end", uuid: uuid) { _, _ in }; self.remove(uuid); return
+        }
+        // Accept on the generic PushKit placeholder did not disclose video.
+        if let action = self.waiting.removeValue(forKey: uuid) { self.answer(action, video: false) }
+        return
       }
-      self.calls[uuid] = id
-      if self.pendingEnds.contains(uuid) {
-        self.callAction("end", uuid: uuid) { _, _ in }; self.remove(uuid); return
+      // No usable ring from this wake. An answer waiting on the placeholder lives until the
+      // ring comes or 30 s after the push, within CallKit's action timeout; callChanged
+      // answers the waiting action when the ring appears.
+      if id == nil, self.waiting[uuid] != nil, self.calls[uuid] == "", !self.pendingEnds.contains(uuid) {
+        let wait = max(0, pushedAt.addingTimeInterval(IOSPush.answeredPlaceholderWait).timeIntervalSinceNow)
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+          guard let self, self.calls[uuid] == "", self.waiting[uuid] != nil else { return }
+          self.end(uuid, reason: .remoteEnded)
+        }
+        return
       }
-      // Accept on the generic PushKit placeholder did not disclose video.
-      if let action = self.waiting.removeValue(forKey: uuid) { self.answer(action, video: false) }
+      self.end(uuid, reason: .remoteEnded)
     }
   }
   func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
