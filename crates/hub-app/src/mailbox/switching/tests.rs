@@ -7,6 +7,7 @@
 )]
 use super::*;
 use crate::service_test_support::{CurrentService, fresh_account};
+use hub_core::ids::AccountId;
 use hub_mailbox::hosting::{HostIdentity, HostedService, ServeOptions};
 
 #[tokio::test]
@@ -805,6 +806,152 @@ async fn a_switch_renews_a_pending_sent_request_onto_the_new_stores() {
     home_a.shutdown().await.unwrap();
     home_b.shutdown().await.unwrap();
     defaults.shutdown().await;
+}
+
+fn update_job(
+    account: AccountId,
+    peer: AccountId,
+    generation: u32,
+    created_at: u64,
+) -> hub_core::mailbox::storage_types::client_enrollment::ClientMailboxUpdate {
+    let mut logical = [0; 16];
+    logical.copy_from_slice(&peer.as_bytes()[..16]);
+    hub_core::mailbox::storage_types::client_enrollment::ClientMailboxUpdate {
+        account,
+        peer,
+        generation,
+        logical: hub_core::ids::DeliveryId::from_bytes(logical),
+        seed: [peer.as_bytes()[31]; 32],
+        created_at,
+        staged: false,
+        ext: Default::default(),
+    }
+}
+
+/// A missing friend update must return before the authority discovery verification.
+#[test]
+fn no_friend_update_job_does_not_read_discovery_authority() {
+    let fixture = hub_store::mailbox::test_support::Fixture::new();
+    let app = HubApp::from_shared_store(Arc::new(fixture.store));
+    let _ = take_discovery_checks_for_test();
+    stage_friend_update(
+        &app,
+        &fixture.local.device,
+        hub_core::time::unix_now_ms_saturating(),
+    )
+    .unwrap();
+    assert_eq!(take_discovery_checks_for_test(), 0);
+}
+
+/// With a queued job, unconfirmed publication, a blocked peer and pacing keep their gates.
+#[tokio::test]
+async fn a_friend_update_job_keeps_its_publication_block_and_readiness_gates() {
+    let (_dir, bare, bare_node, _root) = fresh_account().await;
+    let bare_account = bare_node.identity().account_id();
+    let bare_job = update_job(
+        bare_account,
+        AccountId::from_bytes([92; 32]),
+        1,
+        hub_core::time::unix_now_ms_saturating(),
+    );
+    bare.store()
+        .mailbox()
+        .queue_mailbox_updates_for_test(std::slice::from_ref(&bare_job))
+        .unwrap();
+    assert!(
+        !bare
+            .store()
+            .mailbox()
+            .discovery_publication_confirmed(bare_account)
+            .unwrap()
+    );
+    let _ = take_discovery_checks_for_test();
+    stage_friend_update(
+        &bare,
+        bare_node.signing_device(),
+        hub_core::time::unix_now_ms_saturating(),
+    )
+    .unwrap();
+    assert_eq!(take_discovery_checks_for_test(), 1);
+    assert!(
+        bare.store()
+            .mailbox()
+            .next_mailbox_update(bare_account)
+            .unwrap()
+            == Some(bare_job)
+    );
+    bare_node.shutdown().await;
+
+    let service = CurrentService::new(None).await;
+    let (_dir, app, node, root) = fresh_account().await;
+    service.bootstrap(&app, &node, &root).await;
+    let account = node.identity().account_id();
+    assert!(
+        app.store()
+            .mailbox()
+            .discovery_publication_confirmed(account)
+            .unwrap()
+    );
+    let generation = app
+        .store()
+        .mailbox()
+        .current_control_image(account)
+        .unwrap()
+        .unwrap()
+        .row()
+        .authority_epoch;
+    let now = hub_core::time::unix_now_ms_saturating();
+
+    let blocked_peer = AccountId::from_bytes([93; 32]);
+    let blocked_job = update_job(account, blocked_peer, generation, now);
+    app.store()
+        .mailbox()
+        .queue_mailbox_updates_for_test(std::slice::from_ref(&blocked_job))
+        .unwrap();
+    app.friend_private_decisions()
+        .block(node.signing_device(), blocked_peer, now)
+        .unwrap();
+    assert!(
+        app.store()
+            .account_block(account, blocked_peer)
+            .unwrap()
+            .is_some(),
+        "the blocked peer stands in the block index"
+    );
+    stage_friend_update(&app, node.signing_device(), now).unwrap();
+    assert!(
+        app.store()
+            .mailbox()
+            .next_mailbox_update(account)
+            .unwrap()
+            .is_none(),
+        "a blocked peer's update is discarded"
+    );
+
+    let paced_peer = AccountId::from_bytes([94; 32]);
+    let paced_job = update_job(account, paced_peer, generation, now);
+    app.store()
+        .mailbox()
+        .queue_mailbox_updates_for_test(std::slice::from_ref(&paced_job))
+        .unwrap();
+    app.store()
+        .mailbox()
+        .pace_mailbox_updates_for_test(account, generation, now + 1)
+        .unwrap();
+    assert!(
+        !app.store()
+            .mailbox()
+            .mailbox_update_ready(account, generation, now)
+            .unwrap(),
+        "the paced generation is not ready yet"
+    );
+    stage_friend_update(&app, node.signing_device(), now).unwrap();
+    assert!(
+        app.store().mailbox().next_mailbox_update(account).unwrap() == Some(paced_job),
+        "a paced update waits in the queue"
+    );
+    node.shutdown().await;
+    service.shutdown().await;
 }
 
 /// MC-6 (B2): a switch tells an accepted contact and a request this account sent; an incoming

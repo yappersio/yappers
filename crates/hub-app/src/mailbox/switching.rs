@@ -31,6 +31,15 @@ use hub_net::{
 use hub_store::mailbox::{MailboxError, MailboxResult, tickets::TicketState};
 use std::sync::Arc;
 
+#[cfg(test)]
+thread_local! {
+    static DISCOVERY_CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+#[cfg(test)]
+fn take_discovery_checks_for_test() -> u64 {
+    DISCOVERY_CHECKS.with(|count| count.replace(0))
+}
+
 /// Exact English typed confirmation, required for each newly checked selection.
 pub const CONFIRM_EN: &str = "I know what I'm doing";
 /// Exact Turkish typed confirmation, required for each newly checked selection.
@@ -1375,6 +1384,11 @@ pub(in crate::mailbox) fn stage_friend_update(
         return Ok(());
     };
     let account = identity.account_id();
+    let Some(job) = app.store().mailbox().next_mailbox_update(account)? else {
+        return Ok(());
+    };
+    #[cfg(test)]
+    DISCOVERY_CHECKS.with(|count| count.set(count.get() + 1));
     if !app
         .store()
         .mailbox()
@@ -1382,9 +1396,6 @@ pub(in crate::mailbox) fn stage_friend_update(
     {
         return Ok(());
     }
-    let Some(job) = app.store().mailbox().next_mailbox_update(account)? else {
-        return Ok(());
-    };
     if app
         .store()
         .account_block(account, job.peer)

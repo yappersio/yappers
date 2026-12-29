@@ -149,6 +149,30 @@ impl MailboxRepository<'_> {
         tx.commit()?;
         Ok(())
     }
+    /// Test fixtures: sets the pacing row for one generation without staging a friend update.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pace_mailbox_updates_for_test(
+        &self,
+        account: AccountId,
+        generation: u32,
+        next_at_ms: u64,
+    ) -> MailboxResult<()> {
+        let tx = crate::durable_write(&self.store.database())?;
+        let marker = hub_core::mailbox::storage_types::client_enrollment::ClientMailboxUpdatePace {
+            account,
+            generation,
+            next_at_ms,
+            staged: 0,
+            published: false,
+            ext: Default::default(),
+        };
+        tx.open_table(schema::MAILBOX_UPDATES)?.insert(
+            account.as_bytes().as_slice(),
+            encode_canonical_body(&marker)?.as_slice(),
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
     /// Drops superseded publication work without creating a send.
     pub fn discard_mailbox_update(&self, job: &ClientMailboxUpdate) -> MailboxResult<()> {
         let tx = crate::durable_write(&self.store.database())?;
