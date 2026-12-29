@@ -624,12 +624,12 @@ impl ShareHub {
                 let tracks: Vec<_> = self.published.keys().copied().collect();
                 for track in tracks {
                     if track.is_screen()
-                        && self
-                            .published
-                            .get(&track)
-                            .is_some_and(|sharer| sharer.control.controls().controller.is_some())
+                        && self.published.get(&track).is_some_and(|sharer| {
+                            let controls = sharer.control.controls();
+                            controls.controller.is_some() || !controls.requests.is_empty()
+                        })
                     {
-                        self.stop_control(track, reason);
+                        let _ = self.stop_control(track, reason);
                     }
                 }
             }
@@ -750,13 +750,12 @@ impl ShareHub {
                 let mut stopped = false;
                 for track in tracks {
                     if track.is_screen()
-                        && self
-                            .published
-                            .get(&track)
-                            .is_some_and(|sharer| sharer.control.controls().controller.is_some())
+                        && self.published.get(&track).is_some_and(|sharer| {
+                            let controls = sharer.control.controls();
+                            controls.controller.is_some() || !controls.requests.is_empty()
+                        })
                     {
-                        self.stop_control(track, reason);
-                        stopped = true;
+                        stopped |= self.stop_control(track, reason);
                     }
                 }
                 let _ = reply.send(if stopped {
@@ -1447,6 +1446,7 @@ impl ShareHub {
         self.links.clear();
         self.peers.clear();
         self.announced.clear();
+        self.sync_control_session();
         self.follow_stream_audio();
     }
 
@@ -1460,6 +1460,7 @@ impl ShareHub {
     }
 
     fn publish(&mut self) -> bool {
+        self.sync_control_session();
         if !std::mem::replace(&mut self.metadata_dirty, false) {
             return false;
         }

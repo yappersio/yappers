@@ -307,6 +307,8 @@ pub struct RemoteControl {
     /// How many grants hold the clock; a stop without a grant never ends
     /// another share's clock.
     grants: std::sync::atomic::AtomicUsize,
+    /// Whether any share here has a pending control request or a live controller.
+    control_session: tokio::sync::watch::Sender<bool>,
 }
 
 impl std::fmt::Debug for RemoteControl {
@@ -334,6 +336,7 @@ impl RemoteControl {
             last_pointer: Mutex::new(None),
             gate: Mutex::new(()),
             grants: std::sync::atomic::AtomicUsize::new(0),
+            control_session: tokio::sync::watch::channel(false).0,
         }
     }
 
@@ -357,6 +360,29 @@ impl RemoteControl {
     #[must_use]
     pub fn monitor(&self) -> Option<MonitorRect> {
         *lock(&self.monitor)
+    }
+
+    /// Whether a control request waits or a controller holds this device's screen now.
+    #[must_use]
+    pub fn control_session_active(&self) -> bool {
+        *self.control_session.borrow()
+    }
+
+    /// Notifies when a control request starts or ends and when control starts or ends.
+    #[must_use]
+    pub fn watch_control_session(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.control_session.subscribe()
+    }
+
+    pub(super) fn set_control_session(&self, active: bool) {
+        self.control_session.send_if_modified(|held| {
+            if *held == active {
+                false
+            } else {
+                *held = active;
+                true
+            }
+        });
     }
 
     /// The capture now shares `monitor`; `None` ends control and forgets the
@@ -1045,6 +1071,20 @@ impl ControlBoard {
             _ => true,
         });
         expired
+    }
+
+    /// A local stop cancels waiting requests; the viewers whose request did.
+    pub(super) fn cancel_requests(&mut self, now: Instant) -> Vec<StreamPeer> {
+        let mut cancelled = Vec::new();
+        self.viewers.retain(|viewer, holder| match holder {
+            Holder::Asking { .. } => {
+                cancelled.push(*viewer);
+                *holder = Holder::Resting { since: now };
+                true
+            }
+            Holder::Resting { since } => now.duration_since(*since) < ASK_AGAIN_AFTER,
+        });
+        cancelled
     }
 
     /// `viewer` left the publication: its request or grant ends with it.
@@ -1924,6 +1964,7 @@ impl ShareHub {
                     availability: ControlAvailability::Unsupported,
                 });
             });
+            self.sync_control_session();
             self.send_to(
                 viewer,
                 super::hub::control_permission(
@@ -1969,23 +2010,47 @@ impl ShareHub {
         Ok(())
     }
 
-    /// The emergency hotkey or another local stop ends control.
-    pub(super) fn stop_control(&mut self, track: TrackKind, reason: ControlEnd) {
-        let Some((generation, controller)) = self.with_publication_ref(track, |sharer| {
-            let controller = sharer.control.controls().controller;
-            if let Some(controller) = controller {
-                sharer.control.release(controller, Instant::now());
-            }
-            (sharer.generation, controller)
-        }) else {
-            return;
+    /// The emergency hotkey or another local stop ends control and waiting requests.
+    pub(super) fn stop_control(&mut self, track: TrackKind, reason: ControlEnd) -> bool {
+        let Some((generation, controller, cancelled)) =
+            self.with_publication_ref(track, |sharer| {
+                let now = Instant::now();
+                let controller = sharer.control.controls().controller;
+                if let Some(controller) = controller {
+                    sharer.control.release(controller, now);
+                }
+                let cancelled = sharer.control.cancel_requests(now);
+                (sharer.generation, controller, cancelled)
+            })
+        else {
+            return false;
         };
+        for viewer in &cancelled {
+            self.send_to(
+                *viewer,
+                super::hub::control_permission(
+                    track,
+                    ControlPermission {
+                        generation,
+                        state: ControlPermission::EXPIRED,
+                        allow_shortcuts: false,
+                        controller: None,
+                        ext: ControlPermissionExtensions::default(),
+                    },
+                ),
+            );
+        }
         let Some(controller) = controller else {
-            return;
+            if !cancelled.is_empty() {
+                self.emit_controls_now(track);
+                return true;
+            }
+            return false;
         };
         self.end_control_for(track, generation, controller, reason);
         self.broadcast_control_to(track, generation, Some(controller));
         self.emit_controls_now(track);
+        true
     }
 
     /// The controller gives control back.
@@ -2276,6 +2341,7 @@ impl ShareHub {
                 availability: self.control_availability(),
             });
         }
+        self.sync_control_session();
     }
 
     fn emit_controls_now(&mut self, track: TrackKind) {
@@ -2293,6 +2359,16 @@ impl ShareHub {
                 availability,
             });
         }
+        self.sync_control_session();
+    }
+
+    /// Publishes whether any share here has a pending request or live controller.
+    pub(super) fn sync_control_session(&self) {
+        let active = self.published.values().any(|sharer| {
+            let controls = sharer.control.controls();
+            !controls.requests.is_empty() || controls.controller.is_some()
+        });
+        self.scope.control.set_control_session(active);
     }
 
     /// Runs `action` on the publication of `track` when `generation` is its

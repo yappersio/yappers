@@ -1289,6 +1289,18 @@ impl ScreenShareUseCases {
         self.runtime().control().availability()
     }
 
+    /// Whether a control request waits or a controller holds this device's screen now.
+    #[must_use]
+    pub fn control_session_active(&self) -> bool {
+        self.runtime().control().control_session_active()
+    }
+
+    /// Notifies when a control request starts or ends and when control starts or ends.
+    #[must_use]
+    pub fn watch_control_session(&self) -> watch::Receiver<bool> {
+        self.runtime().control().watch_control_session()
+    }
+
     /// The sharer allows or declines `viewer`'s waiting control request.
     /// `allow_shortcuts` is per grant and off unless the sharer opts in.
     pub async fn answer_control(

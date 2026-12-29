@@ -432,6 +432,87 @@ async fn without_a_hardware_clock_control_is_not_granted() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn control_session_watch_follows_pending_and_live_control_and_a_local_stop() {
+    let (sharer, _injector) = Node::new_controlled(0, relay(WIDE_UPLOAD));
+    let (viewer, _) = Node::new_controlled(1, relay(WIDE_UPLOAD));
+    connect(&sharer, &viewer);
+    let (_generation, encoder) = go_live(&sharer, 2_000).await;
+    let mut session = sharer.runtime.control().watch_control_session();
+    assert!(!sharer.runtime.control().control_session_active());
+    let mut watch = keeping_up(viewer.watch(&sharer).await);
+    let _ = next_control(&mut watch).await;
+    assert!(!sharer.runtime.control().control_session_active());
+
+    viewer.runtime.request_control(watch.id).await.unwrap();
+    until_encoder(&encoder, |encoder| {
+        last_controls(encoder).is_some_and(|controls| controls.requests == [viewer.peer])
+    })
+    .await;
+    timeout(BOUND, session.wait_for(|active| *active))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(sharer.runtime.control().control_session_active());
+
+    sharer
+        .runtime
+        .answer_control(TRACK, viewer.peer, true, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        next_control(&mut watch).await,
+        ControlStatus::Granted {
+            allow_shortcuts: false
+        }
+    );
+    assert!(
+        *session.borrow_and_update(),
+        "a live grant keeps the watch running"
+    );
+    sharer
+        .runtime
+        .revoke_control(TRACK, viewer.peer)
+        .await
+        .unwrap();
+    timeout(BOUND, session.wait_for(|active| !*active))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!sharer.runtime.control().control_session_active());
+
+    sleep(super::super::control::ASK_AGAIN_AFTER).await;
+    viewer.runtime.request_control(watch.id).await.unwrap();
+    until_encoder(&encoder, |encoder| {
+        last_controls(encoder).is_some_and(|controls| controls.requests == [viewer.peer])
+    })
+    .await;
+    timeout(BOUND, session.wait_for(|active| *active))
+        .await
+        .unwrap()
+        .unwrap();
+    sharer
+        .runtime
+        .ask(|reply| super::super::hub::HubCommand::StopControlAll {
+            reason: ControlEnd::ScreenLocked,
+            reply,
+        })
+        .await
+        .unwrap();
+    timeout(BOUND, session.wait_for(|active| !*active))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        sharer
+            .runtime
+            .answer_control(TRACK, viewer.peer, true, false)
+            .await,
+        Err(ScreenShareError::NoControlRequest),
+        "a locked screen cannot start control from a cancelled request"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn every_participant_sees_who_controls() {
     let (sharer, _) = Node::new_controlled(0, relay(WIDE_UPLOAD));
     let (first, _) = Node::new_controlled(1, relay(WIDE_UPLOAD));

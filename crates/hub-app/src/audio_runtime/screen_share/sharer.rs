@@ -651,6 +651,7 @@ impl ShareHub {
             .published
             .remove(&track)
             .ok_or(ScreenShareError::NotLive)?;
+        self.sync_control_session();
         let label = super::log::track_label(track.is_camera());
         let reason = super::log::share_reason(end);
         let children = self.child_links(&sharer);
@@ -1466,6 +1467,7 @@ impl ShareHub {
         else {
             return;
         };
+        self.sync_control_session();
         if was_controller {
             self.broadcast_control(track, generation);
         }

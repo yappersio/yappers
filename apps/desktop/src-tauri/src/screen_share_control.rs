@@ -28,7 +28,9 @@
 //!
 //! The hotkey (Ctrl+Alt+Shift+S, or Shift three times quickly) and a locked
 //! or switched desktop stop control through
-//! [`crate::state::DesktopState::screen_share_stop_control`].
+//! [`crate::state::DesktopState::screen_share_stop_control`]. The watcher
+//! sleeps while no control request waits and no controller is live; while one
+//! is, it checks every 200 ms.
 
 use std::sync::Arc;
 
@@ -448,64 +450,124 @@ mod platform {
         )
     }
 
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    pub(super) async fn wait_for_control_session(
+        watch: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> bool {
+        loop {
+            if *watch.borrow_and_update() {
+                return true;
+            }
+            if watch.changed().await.is_err() {
+                return false;
+            }
+        }
+    }
+
     #[cfg(target_os = "windows")]
     pub(super) async fn watch(state: Arc<crate::state::DesktopState>) {
-        let mut locked = false;
+        let mut control = state.app().screen_share().watch_control_session();
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            // The keyboard hook itself saw the triple Shift or the combo;
-            // no GetAsyncKeyState polling exists any more.
-            if windows::take_hotkey() {
-                let _ = stop_control(&state, LocalStop::Hotkey).await;
-                continue;
+            if !wait_for_control_session(&mut control).await {
+                return;
             }
-            if windows::hooks_stalled() {
-                let _ = stop_control(&state, LocalStop::HookLost).await;
-                continue;
-            }
-            let screen_locked = windows::screen_locked();
-            if screen_locked && !locked {
+            // Drop stops seen before this session, then read the lock before control can start.
+            let _ = windows::take_hotkey();
+            let mut locked = windows::screen_locked();
+            if locked {
                 let _ = stop_control(&state, LocalStop::ScreenLocked).await;
+                locked = false;
             }
-            locked = screen_locked;
+            loop {
+                if !*control.borrow_and_update() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                // The keyboard hook itself saw the triple Shift or the combo;
+                // no GetAsyncKeyState polling exists any more.
+                if windows::take_hotkey() {
+                    let _ = stop_control(&state, LocalStop::Hotkey).await;
+                    continue;
+                }
+                if windows::hooks_stalled() {
+                    let _ = stop_control(&state, LocalStop::HookLost).await;
+                    continue;
+                }
+                let screen_locked = windows::screen_locked();
+                if screen_locked && !locked {
+                    let _ = stop_control(&state, LocalStop::ScreenLocked).await;
+                }
+                locked = screen_locked;
+            }
         }
     }
 
     #[cfg(target_os = "macos")]
     pub(super) async fn watch(state: Arc<crate::state::DesktopState>) {
-        let mut locked = false;
+        let mut control = state.app().screen_share().watch_control_session();
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            if macos::take_failure() {
-                let _ = stop_control(&state, LocalStop::HookLost).await;
-                continue;
+            if !wait_for_control_session(&mut control).await {
+                return;
             }
-            if macos::take_stop() {
-                let _ = stop_control(&state, LocalStop::Hotkey).await;
-                continue;
-            }
-            let screen_locked = macos::screen_locked();
-            if screen_locked && !locked {
+            // Drop stops seen before this session, then read the lock before control can start.
+            let _ = macos::take_failure();
+            let _ = macos::take_stop();
+            let mut locked = macos::screen_locked();
+            if locked {
                 let _ = stop_control(&state, LocalStop::ScreenLocked).await;
+                locked = false;
             }
-            locked = screen_locked;
+            loop {
+                if !*control.borrow_and_update() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                if macos::take_failure() {
+                    let _ = stop_control(&state, LocalStop::HookLost).await;
+                    continue;
+                }
+                if macos::take_stop() {
+                    let _ = stop_control(&state, LocalStop::Hotkey).await;
+                    continue;
+                }
+                let screen_locked = macos::screen_locked();
+                if screen_locked && !locked {
+                    let _ = stop_control(&state, LocalStop::ScreenLocked).await;
+                }
+                locked = screen_locked;
+            }
         }
     }
 
     #[cfg(target_os = "linux")]
     pub(super) async fn watch(state: Arc<crate::state::DesktopState>) {
-        let mut locked = false;
+        let mut control = state.app().screen_share().watch_control_session();
         loop {
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-            if linux::take_hotkey() {
-                let _ = stop_control(&state, LocalStop::Hotkey).await;
-                continue;
+            if !wait_for_control_session(&mut control).await {
+                return;
             }
-            let screen_locked = linux::screen_locked();
-            if screen_locked && !locked {
+            // Drop stops seen before this session, then read the lock before control can start.
+            let _ = linux::take_hotkey();
+            let mut locked = linux::screen_locked();
+            if locked {
                 let _ = stop_control(&state, LocalStop::ScreenLocked).await;
+                locked = false;
             }
-            locked = screen_locked;
+            loop {
+                if !*control.borrow_and_update() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                if linux::take_hotkey() {
+                    let _ = stop_control(&state, LocalStop::Hotkey).await;
+                    continue;
+                }
+                let screen_locked = linux::screen_locked();
+                if screen_locked && !locked {
+                    let _ = stop_control(&state, LocalStop::ScreenLocked).await;
+                }
+                locked = screen_locked;
+            }
         }
     }
 
@@ -2983,6 +3045,27 @@ mod tests {
         let (count, last, fired) = shift_streak(2, 1_000, 2_000);
         assert_eq!((count, fired), (1, false));
         let _ = (count, last);
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    #[tokio::test(start_paused = true)]
+    async fn the_control_watch_sleeps_until_a_session_exists() {
+        let (sender, mut receiver) = tokio::sync::watch::channel(false);
+        let waiting =
+            tokio::spawn(async move { platform::wait_for_control_session(&mut receiver).await });
+        tokio::time::sleep(std::time::Duration::from_secs(3_600)).await;
+        assert!(!waiting.is_finished(), "the watch polls nothing while idle");
+        sender.send_replace(true);
+        assert!(waiting.await.unwrap());
+        let mut active = sender.subscribe();
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(10),
+                platform::wait_for_control_session(&mut active)
+            )
+            .await
+            .unwrap()
+        );
     }
 
     #[test]
