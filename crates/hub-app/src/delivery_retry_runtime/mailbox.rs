@@ -43,9 +43,20 @@ pub(super) struct MailboxRetryCursor {
     root_setup_after: Option<Instant>,
     root_setup_failures: u8,
     setup_recovery: u64,
+    #[cfg(test)]
+    turns: TurnCounts,
 }
 
+#[cfg(test)]
 #[derive(Default)]
+struct TurnCounts {
+    requests: u32,
+    sends: u32,
+    incoming: u32,
+    cleanup: u32,
+}
+
+#[derive(Default, Clone, Copy)]
 enum Phase {
     #[default]
     Requests,
@@ -53,10 +64,21 @@ enum Phase {
     Incoming,
 }
 
+/// Why the scheduler starts one mailbox turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MailboxTurn {
+    /// The normal Requests, Sends, Incoming cycle.
+    Cycle,
+    /// Only one retention cleanup page is left to run.
+    Cleanup,
+}
+
 /// Scheduler observations only; no receipt, packet status or custody is fabricated.
 pub(super) struct MailboxResumeReport {
-    /// Another bounded page or neighbor may progress on the next owner turn.
+    /// Another bounded cycle turn may progress on the next owner turn.
     pub(super) more: bool,
+    /// Set when this turn advanced retention cleanup; the value says pages are left.
+    pub(super) cleanup: Option<bool>,
     /// Next persisted retry delay measured against the current corrected clock.
     pub(super) retry_in: Option<Duration>,
     /// Scoped setup/transport failure; other retry work continues.
@@ -64,13 +86,14 @@ pub(super) struct MailboxResumeReport {
 }
 
 impl MailboxRetryCursor {
-    /// Runs one request/send/foreground phase inside a single ten-second owner turn.
+    /// Runs one explicit scheduler turn inside a single ten-second owner turn.
     pub(super) async fn resume(
         mut self,
         app: Arc<HubApp>,
         endpoint: IrohEndpoint,
         account: AccountId,
         device: Arc<DeviceKeyBundle>,
+        turn: MailboxTurn,
     ) -> (Self, MailboxResumeReport) {
         if let Ok(resources) = app.mailbox_resources.get(account) {
             let recovery = resources
@@ -84,31 +107,57 @@ impl MailboxRetryCursor {
         }
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut setup_started = false;
-        let phase = std::mem::take(&mut self.phase);
-        self.phase = match phase {
-            Phase::Requests => Phase::Sends,
-            Phase::Sends => Phase::Incoming,
-            Phase::Incoming => Phase::Requests,
+        let phase = match turn {
+            MailboxTurn::Cycle => {
+                let phase = std::mem::take(&mut self.phase);
+                self.phase = match phase {
+                    Phase::Requests => Phase::Sends,
+                    Phase::Sends => Phase::Incoming,
+                    Phase::Incoming => Phase::Requests,
+                };
+                Some(phase)
+            }
+            MailboxTurn::Cleanup => None,
         };
+        let cleanup_touched = matches!(phase, None | Some(Phase::Incoming));
+        #[cfg(test)]
+        match (turn, &phase) {
+            (MailboxTurn::Cleanup, _) => self.turns.cleanup += 1,
+            (_, Some(Phase::Requests)) => self.turns.requests += 1,
+            (_, Some(Phase::Sends)) => self.turns.sends += 1,
+            (_, Some(Phase::Incoming)) => self.turns.incoming += 1,
+            (MailboxTurn::Cycle, None) => {}
+        }
         let result = timeout_at(deadline, async {
             match phase {
-                Phase::Requests => {
+                None => {
+                    let maintenance_more =
+                        crate::mailbox::maintenance::run(&app, account, deadline).await?;
+                    Ok(MailboxResumeReport {
+                        more: false,
+                        cleanup: Some(maintenance_more),
+                        retry_in: None,
+                        issue: None,
+                    })
+                }
+                Some(Phase::Requests) => {
                     let mut report = self.turn(&app, &endpoint, account, &device).await?;
                     report.more = true;
                     Ok(report)
                 }
-                Phase::Sends => {
+                Some(Phase::Sends) => {
                     let delay = app
                         .complete_mailbox_sends(&endpoint, account, Arc::clone(&device))
                         .await
                         .unwrap_or(Some(Duration::from_secs(30)));
                     Ok(MailboxResumeReport {
                         more: true,
+                        cleanup: None,
                         retry_in: delay,
                         issue: None,
                     })
                 }
-                Phase::Incoming => {
+                Some(Phase::Incoming) => {
                     let maintenance_more =
                         crate::mailbox::maintenance::run(&app, account, deadline).await?;
                     let delay = match app
@@ -153,7 +202,8 @@ impl MailboxRetryCursor {
                         self.after = None;
                     }
                     Ok(MailboxResumeReport {
-                        more: self.more_requests || maintenance_more,
+                        more: self.more_requests,
+                        cleanup: Some(maintenance_more),
                         retry_in: delay,
                         issue: None,
                     })
@@ -167,6 +217,7 @@ impl MailboxRetryCursor {
                 let retry = setup_started.then(|| self.defer_root_setup());
                 MailboxResumeReport {
                     more: false,
+                    cleanup: cleanup_touched.then_some(false),
                     retry_in: retry.or(Some(Duration::from_secs(30))),
                     issue: Some(match failed {
                         Ok(Err(error)) => error,
@@ -249,8 +300,11 @@ impl MailboxRetryCursor {
         let now_ms = app
             .message_clock()
             .now_ms(hub_core::time::unix_now_ms_saturating());
+        // The Requests arm forces the cycle continuation; a page left is kept
+        // in more_requests for the Incoming turn to report.
         Ok(MailboxResumeReport {
-            more: selected.more,
+            more: false,
+            cleanup: None,
             retry_in: next.map(|at| Duration::from_millis(at.saturating_sub(now_ms))),
             issue: None,
         })
@@ -269,6 +323,7 @@ fn root_setup_delay(failures: u8) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod maintenance;
     mod paired;
     #[test]
     fn root_setup_failures_back_off_to_a_cap_and_keep_trying() {

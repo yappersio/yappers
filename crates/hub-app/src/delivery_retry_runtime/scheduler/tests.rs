@@ -2,15 +2,86 @@ use hub_core::ids::AccountId;
 use hub_net::DialClass;
 use std::num::NonZeroU16;
 
+use super::super::mailbox::{MailboxResumeReport, MailboxTurn};
 use super::super::{
     DeliveryRetryRuntimeReport, DeliveryRetryRuntimeSnapshot, DeliveryRetryTrigger,
     ExactDeliveryRetryDiagnostics,
 };
 use super::{
-    MAX_CANDIDATES_PER_CLASS_QUANTUM, PEER_DIRECT_RETRY_CAP, PEER_DIRECT_RETRY_FIRST,
-    PeerDirectBackoffs, PeerOwnerQueue, asks_friend_recovery, merge_report, observe_peer_flush,
-    publish_snapshot, run_cancellable_peer_work, skips_direct,
+    MAX_CANDIDATES_PER_CLASS_QUANTUM, MailboxSchedule, PEER_DIRECT_RETRY_CAP,
+    PEER_DIRECT_RETRY_FIRST, PeerDirectBackoffs, PeerOwnerQueue, SweepClock, asks_friend_recovery,
+    merge_report, observe_peer_flush, publish_snapshot, run_cancellable_peer_work, skips_direct,
 };
+
+fn mailbox_report(
+    more: bool,
+    cleanup: Option<bool>,
+    retry_in: Option<std::time::Duration>,
+) -> MailboxResumeReport {
+    MailboxResumeReport {
+        more,
+        cleanup,
+        retry_in,
+        issue: None,
+    }
+}
+
+#[test]
+fn cleanup_turns_run_alone_and_a_request_starts_a_cycle_before_the_next_page() {
+    let mut schedule = MailboxSchedule::default();
+    assert_eq!(schedule.next(), None);
+    schedule.completed(&mailbox_report(false, Some(true), None));
+    assert_eq!(schedule.next(), Some(MailboxTurn::Cleanup));
+    schedule.completed(&mailbox_report(false, Some(true), None));
+    assert_eq!(schedule.next(), Some(MailboxTurn::Cleanup));
+    schedule.completed(&mailbox_report(false, Some(false), None));
+    assert_eq!(schedule.next(), None);
+
+    let mut schedule = MailboxSchedule::default();
+    schedule.completed(&mailbox_report(false, Some(true), None));
+    assert_eq!(schedule.next(), Some(MailboxTurn::Cleanup));
+    schedule.request();
+    schedule.completed(&mailbox_report(false, Some(true), None));
+    assert_eq!(schedule.next(), Some(MailboxTurn::Cycle));
+    schedule.completed(&mailbox_report(
+        true,
+        None,
+        Some(std::time::Duration::from_secs(5)),
+    ));
+    assert_eq!(schedule.next(), Some(MailboxTurn::Cycle));
+    schedule.completed(&mailbox_report(true, None, None));
+    assert_eq!(schedule.next(), Some(MailboxTurn::Cycle));
+    schedule.completed(&mailbox_report(false, Some(true), None));
+    assert_eq!(schedule.next(), Some(MailboxTurn::Cleanup));
+
+    let mut schedule = MailboxSchedule::default();
+    schedule.completed(&mailbox_report(false, Some(true), None));
+    schedule.request();
+    assert_eq!(schedule.next(), Some(MailboxTurn::Cycle));
+}
+
+#[tokio::test(start_paused = true)]
+async fn cleanup_turns_keep_the_earliest_mailbox_deadline() {
+    let now = tokio::time::Instant::now();
+    let mut sweeps = SweepClock::new(std::time::Duration::from_secs(300));
+    sweeps.at = now + std::time::Duration::from_secs(60);
+    sweeps.mailbox_deadline(Some(std::time::Duration::from_secs(120)));
+    assert_eq!(sweeps.at, now + std::time::Duration::from_secs(60));
+    sweeps.mailbox_deadline(Some(std::time::Duration::from_secs(5)));
+    let held = now + std::time::Duration::from_secs(5);
+    assert_eq!(sweeps.at, held);
+    sweeps.mailbox_deadline(None);
+    assert_eq!(sweeps.at, held, "a cleanup turn does not move the deadline");
+    sweeps.mailbox_deadline(Some(std::time::Duration::from_secs(30)));
+    assert_eq!(sweeps.at, held, "a later deadline does not postpone it");
+    sweeps.at = now + std::time::Duration::from_secs(300);
+    sweeps.mailbox_deadline(Some(std::time::Duration::ZERO));
+    assert_eq!(
+        sweeps.at,
+        now + std::time::Duration::from_millis(250),
+        "a past deadline keeps the short floor"
+    );
+}
 
 #[test]
 fn only_new_work_and_a_manual_retry_use_the_interactive_lane() {

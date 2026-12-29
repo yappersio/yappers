@@ -39,6 +39,79 @@ pub fn fill_expired_pools(
     sends(store, account)?;
     totals(store)
 }
+/// Seeds `per_pool` expired rows in receive, receipt, request, quarantine and send pools.
+/// Every row uses the same builders and writers as [`fill_expired_pools`].
+pub fn fill_expired_rows(
+    store: &crate::Store,
+    account: AccountId,
+    device: DeviceId,
+    template: &CanonicalBytes<Copy, 278762>,
+    per_pool: u32,
+) -> MailboxResult<[usize; 5]> {
+    let tx = crate::durable_write(&store.database())?;
+    for n in 1..=per_pool {
+        inbox_state::persist_ack(&tx, &ack(account, n, 1))?;
+        if !receipt_intent::queue_in_write(&tx, &receipt(account, device, n, 1))? {
+            return Err(MailboxError::Integrity("expired receipt fixture refused"));
+        }
+        let copy = copy(template, n)?;
+        let source = StoreId::from_bytes([255; 16]);
+        let id = copy.decode()?.header.decode()?.copy_id;
+        let row = ClientControlJob {
+            account,
+            store: source,
+            copy_id: id,
+            copy,
+            kind: if n % 2 == 0 {
+                ClientControlKind::REQUEST
+            } else {
+                ClientControlKind::TICKET_EXCHANGE
+            },
+            body: BoundedBytes::new(vec![0]).unwrap(),
+            peer: AccountId::from_bytes(bytes(n / 32)),
+            identity: bytes(n),
+            not_after: 1,
+            retry_at_ms: u64::MAX,
+            state: ClientControlState::REJECTED,
+            format_level: hub_core::FORMAT_LEVEL,
+            authority_fingerprint: [0; 32],
+            authority_job: None,
+            ext: Default::default(),
+        };
+        let key = crate::mailbox::requests::control_key(account, source, id);
+        let value = encode_canonical_body(&row)?;
+        crate::mailbox::quarantine::charge_control(&tx, &row, key.len(), None, Some(value.len()))?;
+        tx.open_table(schema::MAILBOX_CONTROL_JOBS)?
+            .insert(key.as_slice(), value.as_slice())?;
+        let id = logical(n);
+        let draft = send_intent::CompactSend::new(
+            send_intent::SendKey {
+                account,
+                logical_id: id,
+                revision: 0,
+                kind: InnerKind::PACKET,
+            },
+            AccountId::from_bytes([255; 32]),
+            id,
+            1,
+            bytes(n),
+        )?;
+        let _ = send_intent::insert_compact_send_in_write(&tx, &draft)?;
+    }
+    tx.commit()?;
+    for n in 1..=per_pool {
+        let row = copy(template, n)?;
+        let state = if n % 2 == 0 {
+            QuarantineState::PENDING_KEYS
+        } else {
+            QuarantineState::INTEGRITY_BLOCKED
+        };
+        store
+            .mailbox()
+            .quarantine_copy(account, StoreId::from_bytes([255; 16]), &row, state, 1)?;
+    }
+    totals(store)
+}
 /// Keeps `acks` acknowledgements and `receipts` receipt duties no cleanup may remove yet.
 pub fn fill_lasting_rows(
     store: &crate::Store,

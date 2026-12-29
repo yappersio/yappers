@@ -18,6 +18,7 @@ use super::{
     DeliveryRetryRoute, DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError,
     DeliveryRetryRuntimeReport, DeliveryRetryRuntimeSnapshot, DeliveryRetryTrigger,
     MAX_DELIVERY_RETRY_ROUTES, RuntimeCommand, WakeInbox,
+    mailbox::{MailboxResumeReport, MailboxTurn},
 };
 
 const MAX_ROUTES_PER_TRIGGER: usize = 8;
@@ -290,6 +291,16 @@ impl SweepClock {
             tokio::time::Instant::now() + std::time::Duration::from_millis(wait).max(self.base),
         );
     }
+
+    /// A persisted mailbox deadline is independent of the ordinary idle interval; never
+    /// postpone due startup work. The short floor keeps a past deadline from spinning.
+    fn mailbox_deadline(&mut self, delay: Option<std::time::Duration>) {
+        if let Some(delay) = delay {
+            self.at = self.at.min(
+                tokio::time::Instant::now() + delay.max(std::time::Duration::from_millis(250)),
+            );
+        }
+    }
 }
 
 /// Swarm spam run 3: a peer no dial reached lately, and when it is dialed
@@ -505,6 +516,42 @@ struct RuntimeInputs {
     startup_reply: oneshot::Sender<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>,
 }
 
+/// Which mailbox turn the scheduler still owes: a normal cycle before cleanup pages.
+#[derive(Default)]
+struct MailboxSchedule {
+    request_pending: bool,
+    maintenance_pending: bool,
+}
+
+impl MailboxSchedule {
+    fn request(&mut self) {
+        self.request_pending = true;
+    }
+
+    fn pending(&self) -> bool {
+        self.request_pending || self.maintenance_pending
+    }
+
+    fn next(&mut self) -> Option<MailboxTurn> {
+        if self.request_pending {
+            self.request_pending = false;
+            Some(MailboxTurn::Cycle)
+        } else if self.maintenance_pending {
+            self.maintenance_pending = false;
+            Some(MailboxTurn::Cleanup)
+        } else {
+            None
+        }
+    }
+
+    fn completed(&mut self, report: &MailboxResumeReport) {
+        self.request_pending |= report.more;
+        if let Some(more) = report.cleanup {
+            self.maintenance_pending = more;
+        }
+    }
+}
+
 async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeInputs) {
     let RuntimeInputs {
         request_owner,
@@ -545,7 +592,8 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
     let mut undelivered = crate::undelivered::UndeliveredSweep::default();
     let mut request_cursor = Some(super::mailbox::MailboxRetryCursor::default());
     let mut request_jobs = tokio::task::JoinSet::new();
-    let mut request_pending = true;
+    let mut mailbox = MailboxSchedule::default();
+    mailbox.request();
     // Every turn hands the free peer owners their flushes with the same state.
     macro_rules! spawn_owners {
         () => {
@@ -572,42 +620,10 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
     spawn_owners!();
     loop {
         tokio::select! {
-            () = tokio::task::yield_now(), if request_pending && request_cursor.is_some() && request_jobs.is_empty() => {
-                if let Some(cursor) = request_cursor.take() {
-                    request_pending = false;
-                    request_jobs.spawn(cursor.resume(
-                        Arc::clone(&app), endpoint.clone(), request_owner.account,
-                        Arc::clone(&request_owner.device),
-                    ));
-                }
-            },
-            Some(completed) = request_jobs.join_next(), if !request_jobs.is_empty() => {
-                match completed {
-                    Ok((cursor, report)) => {
-                        request_cursor = Some(cursor);
-                        request_pending |= report.more;
-                        if let Some(delay) = report.retry_in {
-                            // A persisted request deadline is independent of the
-                            // ordinary idle interval; never postpone due startup work.
-                            // The short floor keeps a deadline left in the past from spinning.
-                            sweeps.at = sweeps.at.min(
-                                tokio::time::Instant::now()
-                                    + delay.max(std::time::Duration::from_millis(250)),
-                            );
-                        }
-                        if let Some(error) = report.issue {
-                            tracing::debug!(?error, "request continuation remains pending");
-                        }
-                    }
-                    Err(error) => {
-                        request_cursor = Some(super::mailbox::MailboxRetryCursor::default());
-                        tracing::warn!(?error, "request continuation worker ended");
-                    }
-                }
-            },
+            biased;
             command = command_rx.recv() => match command {
                 Some(RuntimeCommand::Upsert { route, reply }) => {
-                    request_pending = true;
+                    mailbox.request();
                     let result = if !routes.contains_key(&route.key())
                         && routes.len() >= MAX_DELIVERY_RETRY_ROUTES
                     {
@@ -725,7 +741,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                 None => return,
             },
             () = wakes.notified() => {
-                request_pending = true;
+                mailbox.request();
                 for (key, peer_seen) in wakes.take() {
                     if !routes.contains_key(&key) {
                         continue;
@@ -748,7 +764,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                 let Some(changed) = changed else { return; };
                 observed_addr = changed;
                 app.recover_mailbox_setup(request_owner.account);
-                request_pending = true;
+                mailbox.request();
                 // This device's own network changed: every peer may be
                 // reachable again.
                 peer_backoff.clear();
@@ -756,22 +772,24 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                 crate::dm_attachment_retries::own_network_changed(&app);
                 selector.recover_all(DeliveryRetryTrigger::EndpointAddressChanged);
             },
-            _ = tokio::task::yield_now(), if !selector.recovery.is_empty() => {
-                match selector.recovery_page(&app) {
-                    Ok((keys, trigger)) => {
-                        let keys = keys.into_iter().filter(|key| routes.contains_key(key)).collect::<Vec<_>>();
-                        if keys.is_empty() {
-                            publish_snapshot(&snapshots, trigger, DeliveryRetryRuntimeReport::default());
-                        } else {
-                            owners.queue(keys, trigger);
+            Some(completed) = request_jobs.join_next(), if !request_jobs.is_empty() => {
+                match completed {
+                    Ok((cursor, report)) => {
+                        request_cursor = Some(cursor);
+                        mailbox.completed(&report);
+                        sweeps.mailbox_deadline(report.retry_in);
+                        if let Some(error) = report.issue {
+                            tracing::debug!(?error, "request continuation remains pending");
                         }
                     }
-                    Err(error) => tracing::warn!(?error, "delivery retry: pending recovery selection failed"),
+                    Err(error) => {
+                        request_cursor = Some(super::mailbox::MailboxRetryCursor::default());
+                        tracing::warn!(?error, "request continuation worker ended");
+                    }
                 }
-                spawn_owners!();
             },
             () = tokio::time::sleep_until(sweeps.at) => {
-                request_pending = true;
+                mailbox.request();
                 let selected = match selector.due(&app, unix_now_ms_saturating()) {
                     Ok(keys) => keys.into_iter().filter(|key| routes.contains_key(key)).collect::<Vec<_>>(),
                     Err(error) => {
@@ -849,6 +867,30 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     for waiter in waiters {
                         let _ = waiter.send(true);
                     }
+                }
+                spawn_owners!();
+            },
+            () = tokio::task::yield_now(), if mailbox.pending() && request_cursor.is_some() && request_jobs.is_empty() => {
+                if let Some(cursor) = request_cursor.take()
+                    && let Some(turn) = mailbox.next()
+                {
+                    request_jobs.spawn(cursor.resume(
+                        Arc::clone(&app), endpoint.clone(), request_owner.account,
+                        Arc::clone(&request_owner.device), turn,
+                    ));
+                }
+            },
+            _ = tokio::task::yield_now(), if !selector.recovery.is_empty() => {
+                match selector.recovery_page(&app) {
+                    Ok((keys, trigger)) => {
+                        let keys = keys.into_iter().filter(|key| routes.contains_key(key)).collect::<Vec<_>>();
+                        if keys.is_empty() {
+                            publish_snapshot(&snapshots, trigger, DeliveryRetryRuntimeReport::default());
+                        } else {
+                            owners.queue(keys, trigger);
+                        }
+                    }
+                    Err(error) => tracing::warn!(?error, "delivery retry: pending recovery selection failed"),
                 }
                 spawn_owners!();
             },

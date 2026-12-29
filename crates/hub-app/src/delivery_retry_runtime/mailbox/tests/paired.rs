@@ -33,6 +33,7 @@ async fn deferred_setup_rearms_on_recovery_but_not_ordinary_wakes_or_foreground_
                 node.endpoint().clone(),
                 account,
                 Arc::clone(&device),
+                MailboxTurn::Cycle,
             )
             .await;
         assert_eq!(cursor.root_setup_failures, if recovery { 0 } else { 8 });
@@ -41,7 +42,13 @@ async fn deferred_setup_rearms_on_recovery_but_not_ordinary_wakes_or_foreground_
     app.recover_mailbox_setup(account);
     cursor.phase = Phase::Incoming;
     let (cursor, _) = cursor
-        .resume(Arc::clone(&app), node.endpoint().clone(), account, device)
+        .resume(
+            Arc::clone(&app),
+            node.endpoint().clone(),
+            account,
+            device,
+            MailboxTurn::Cycle,
+        )
         .await;
     assert_eq!(cursor.root_setup_failures, 0);
     node.shutdown().await;
@@ -90,6 +97,7 @@ async fn pending_paired_slots_back_off_and_successful_resumes_do_no_connection_w
         node.endpoint().clone(),
         account,
         Arc::clone(&device),
+        MailboxTurn::Cycle,
     )
     .await;
     assert_eq!(cursor.root_setup_failures, 1);
@@ -116,6 +124,7 @@ async fn pending_paired_slots_back_off_and_successful_resumes_do_no_connection_w
                 node.endpoint().clone(),
                 account,
                 Arc::clone(&device),
+                MailboxTurn::Cycle,
             )
             .await;
         assert_eq!(resources.paired_slots_ready.load(Ordering::Acquire), due);
