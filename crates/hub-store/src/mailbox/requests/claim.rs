@@ -37,10 +37,13 @@ impl MailboxRepository<'_> {
         }
         let tx = crate::durable_write(&self.store.database())?;
         let cursor_key = [b"control-cursor/".as_slice(), account.as_bytes()].concat();
-        let mut cursor = tx
+        let stored_cursor = tx
             .open_table(schema::MAILBOX_CONTROL)?
             .get(cursor_key.as_slice())?
-            .map(|v| decode_canonical_body::<ClientControlCursor>(v.value()))
+            .map(|v| v.value().to_vec());
+        let mut cursor = stored_cursor
+            .as_deref()
+            .map(decode_canonical_body::<ClientControlCursor>)
             .transpose()?
             .unwrap_or(ClientControlCursor {
                 account,
@@ -169,23 +172,41 @@ impl MailboxRepository<'_> {
             cursor.after = None;
             cursor.inclusive = false;
         }
-        super::super::control::persistence::put(
-            &tx,
-            schema::MAILBOX_CONTROL,
-            &cursor_key,
-            &encode_canonical_body(&cursor)?,
-        )?;
+        let cursor_bytes = encode_canonical_body(&cursor)?;
+        let default_cursor = encode_canonical_body(&ClientControlCursor {
+            account,
+            after: None,
+            inclusive: false,
+            ext: Default::default(),
+        })?;
+        let cursor_changed = match stored_cursor {
+            Some(old) => old.as_slice() != cursor_bytes.as_slice(),
+            None => cursor_bytes.as_slice() != default_cursor.as_slice(),
+        };
+        let mut changed = cursor_changed;
+        if cursor_changed {
+            super::super::control::persistence::put(
+                &tx,
+                schema::MAILBOX_CONTROL,
+                &cursor_key,
+                &cursor_bytes,
+            )?;
+        }
         let mut jobs = Vec::new();
         for (key, old, row) in due {
             let bytes = encode_canonical_body(&row)?;
             quarantine::charge_control(&tx, &row, key.len(), Some(old), Some(bytes.len()))?;
             tx.open_table(schema::MAILBOX_CONTROL_JOBS)?
                 .insert(key.as_slice(), bytes.as_slice())?;
+            changed = true;
             if row.state == ClientControlState::STAGED {
                 jobs.push(row);
             }
         }
-        tx.commit()?;
+        if changed {
+            crate::db::note_durable_commit();
+            tx.commit()?;
+        }
         Ok(ControlClaimPage {
             jobs,
             issues,

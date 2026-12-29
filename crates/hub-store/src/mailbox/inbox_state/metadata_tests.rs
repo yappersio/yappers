@@ -430,3 +430,79 @@ fn an_own_history_identity_does_not_release_its_peers_share() {
         "the peer's share is still full"
     );
 }
+
+#[test]
+fn receive_cleanup_commits_only_when_it_removes_a_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(Some(directory.path())).unwrap();
+    let write = crate::durable_write(&store.database()).unwrap();
+    persist_held(&write, &held(3)).unwrap();
+    write.commit().unwrap();
+    let account = held(3).account;
+    let _ = crate::take_durable_commits_for_test();
+    let first = store
+        .mailbox()
+        .cleanup_receive(account, 500_000, ReceiveCleanupCursor::default())
+        .unwrap();
+    assert_eq!(first.removed, 0);
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+    let kept = store
+        .mailbox()
+        .cleanup_receive(account, 1000, first.next.unwrap())
+        .unwrap();
+    assert_eq!(kept.scanned, 1);
+    assert_eq!(kept.removed, 0);
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+    let _ = crate::take_durable_commits_for_test();
+    let page = store
+        .mailbox()
+        .cleanup_receive(account, 500_000, ReceiveCleanupCursor::default())
+        .unwrap();
+    assert_eq!(page.removed, 0);
+    let removed = store
+        .mailbox()
+        .cleanup_receive(account, 500_000, page.next.unwrap())
+        .unwrap();
+    assert_eq!(removed.removed, 1);
+    assert_eq!(crate::take_durable_commits_for_test(), 1);
+    drop(store);
+    let reopened = crate::Store::open(Some(directory.path())).unwrap();
+    let _ = crate::take_durable_commits_for_test();
+    let after = reopened
+        .mailbox()
+        .cleanup_receive(account, 500_000, ReceiveCleanupCursor::default())
+        .unwrap();
+    assert_eq!(after.scanned, 0);
+    assert_eq!(after.removed, 0);
+    let identities = reopened
+        .mailbox()
+        .cleanup_receive(account, 500_000, after.next.unwrap())
+        .unwrap();
+    assert_eq!(identities.scanned, 0);
+    assert_eq!(identities.removed, 0);
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+}
+
+#[test]
+fn receive_catchup_settlement_commits_only_when_a_row_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(Some(directory.path())).unwrap();
+    let row = held(3);
+    let mut pending = ack(&row, 4);
+    pending.catchup_pending = true;
+    let write = crate::durable_write(&store.database()).unwrap();
+    persist_ack(&write, &pending).unwrap();
+    write.commit().unwrap();
+    let _ = crate::take_durable_commits_for_test();
+    store
+        .mailbox()
+        .settle_receive_catchup(row.account, pending.store, &[pending.copy_id])
+        .unwrap();
+    assert_eq!(crate::take_durable_commits_for_test(), 1);
+    let _ = crate::take_durable_commits_for_test();
+    store
+        .mailbox()
+        .settle_receive_catchup(row.account, pending.store, &[pending.copy_id])
+        .unwrap();
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+}

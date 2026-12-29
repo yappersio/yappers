@@ -585,11 +585,26 @@ impl Drop for Store {
 thread_local! {
     static DURABLE_WRITES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static DURABLE_COMMITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 /// How many durable writes began since the last call, for tests that bound commits.
 #[cfg(any(test, feature = "test-support"))]
 pub fn take_durable_writes_for_test() -> u64 {
     DURABLE_WRITES.with(|count| count.replace(0))
+}
+
+/// How many marked durable commits finished since the last call, for tests that skip no-ops.
+#[cfg(any(test, feature = "test-support"))]
+pub fn take_durable_commits_for_test() -> u64 {
+    DURABLE_COMMITS.with(|count| count.replace(0))
+}
+
+pub(crate) fn note_durable_commit() {
+    #[cfg(any(test, feature = "test-support"))]
+    DURABLE_COMMITS.with(|count| count.set(count.get() + 1));
 }
 
 /// A write transaction on disk before its commit returns, with every commit before it

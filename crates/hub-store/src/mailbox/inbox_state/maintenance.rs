@@ -171,7 +171,10 @@ impl MailboxRepository<'_> {
             removed += 1;
         }
         drop(table);
-        write.commit()?;
+        if removed > 0 {
+            crate::db::note_durable_commit();
+            write.commit()?;
+        }
         let next = if more {
             Some(ReceiveCleanupCursor {
                 phase: cursor.phase,
@@ -207,6 +210,7 @@ impl MailboxRepository<'_> {
         let database = self.store.database();
         let write = crate::durable_write(&database)?;
         let mut table = write.open_table(schema::MAILBOX_RECEIVE_ACKS)?;
+        let mut changed = false;
         for id in ids {
             let key = ack_key(account, store, *id);
             let previous = table
@@ -216,6 +220,9 @@ impl MailboxRepository<'_> {
             let mut row: ClientAckRow = decode_canonical_body(&previous)?;
             if row.account != account || row.store != store || row.copy_id != *id {
                 return Err(MailboxError::Integrity("catch-up ownership"));
+            }
+            if !row.catchup_pending {
+                continue;
             }
             row.catchup_pending = false;
             let bytes = encode_canonical_body(&row)?;
@@ -227,9 +234,13 @@ impl MailboxRepository<'_> {
                 Some(bytes.len()),
             )?;
             table.insert(key.as_slice(), bytes.as_slice())?;
+            changed = true;
         }
         drop(table);
-        write.commit()?;
+        if changed {
+            crate::db::note_durable_commit();
+            write.commit()?;
+        }
         Ok(())
     }
 }

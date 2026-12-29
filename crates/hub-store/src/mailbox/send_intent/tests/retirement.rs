@@ -151,6 +151,77 @@ fn phone_own_history_expires_and_releases_without_a_quit_turn() {
 }
 
 #[test]
+fn retirement_commits_only_when_it_changes_a_row() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(Some(temp.path())).unwrap();
+    let _ = crate::take_durable_commits_for_test();
+    let empty = store
+        .mailbox()
+        .retire_sends(AccountId::from_bytes([1; 32]), 1000, None)
+        .unwrap();
+    assert_eq!(empty.scanned, 0);
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+    assert_eq!(
+        store
+            .mailbox()
+            .retire_sends(AccountId::from_bytes([1; 32]), 1000, None)
+            .unwrap()
+            .scanned,
+        0
+    );
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+    let (key, row, frozen) = fixtures::frozen(&store, true);
+    let row = store
+        .mailbox()
+        .freeze_send(key, row.generation, &frozen)
+        .unwrap();
+    let deadline = row.not_after.unwrap();
+    let _ = crate::take_durable_commits_for_test();
+    let expired = store
+        .mailbox()
+        .retire_sends(key.account, deadline, None)
+        .unwrap();
+    assert_eq!(expired.expired, 1);
+    assert_eq!(crate::take_durable_commits_for_test(), 1);
+    drop(store);
+    let reopened = crate::Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        reopened
+            .mailbox()
+            .load_send(key)
+            .unwrap()
+            .unwrap()
+            .row
+            .phase,
+        SendPhase::EXPIRED
+    );
+    let _ = crate::take_durable_commits_for_test();
+    let removed = reopened
+        .mailbox()
+        .retire_sends(
+            key.account,
+            deadline + hub_core::limits::ALLOWED_CLOCK_SKEW_MS,
+            None,
+        )
+        .unwrap();
+    assert_eq!(removed.removed, 1);
+    assert_eq!(crate::take_durable_commits_for_test(), 1);
+    drop(reopened);
+    let reopened = crate::Store::open(Some(temp.path())).unwrap();
+    let _ = crate::take_durable_commits_for_test();
+    let after = reopened
+        .mailbox()
+        .retire_sends(
+            key.account,
+            deadline + hub_core::limits::ALLOWED_CLOCK_SKEW_MS,
+            None,
+        )
+        .unwrap();
+    assert_eq!(after.scanned, 0);
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+}
+
+#[test]
 fn ten_thousand_sends_with_pruning_have_no_lifetime_metadata_charge() {
     let temp = tempfile::tempdir().unwrap();
     let store = crate::Store::open(Some(temp.path())).unwrap();

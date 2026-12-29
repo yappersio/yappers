@@ -166,3 +166,40 @@ fn a_future_receipt_row_is_retained_and_does_not_hide_known_later_rows() {
         1
     );
 }
+
+#[test]
+fn receipt_cleanup_commits_only_when_it_removes_a_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(Some(directory.path())).unwrap();
+    let row = row(3);
+    assert!(queue(&store, &row));
+    let _ = crate::take_durable_commits_for_test();
+    let kept = store
+        .mailbox()
+        .cleanup_receipt_intents(row.account, 1_500_000, None)
+        .unwrap();
+    assert_eq!(kept.removed, 0);
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+    let again = store
+        .mailbox()
+        .cleanup_receipt_intents(row.account, 1_500_000, None)
+        .unwrap();
+    assert_eq!(again.removed, 0);
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+    let removed = store
+        .mailbox()
+        .cleanup_receipt_intents(row.account, 2_300_001, None)
+        .unwrap();
+    assert_eq!(removed.removed, 1);
+    assert_eq!(crate::take_durable_commits_for_test(), 1);
+    drop(store);
+    let reopened = crate::Store::open(Some(directory.path())).unwrap();
+    let _ = crate::take_durable_commits_for_test();
+    let after = reopened
+        .mailbox()
+        .cleanup_receipt_intents(row.account, 2_300_001, None)
+        .unwrap();
+    assert_eq!(after.scanned, 0);
+    assert_eq!(after.removed, 0);
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+}

@@ -83,3 +83,51 @@ fn evidence_cleanup_cursor_skips_bad_keys_and_prunes_the_later_expired_copy() {
     assert_eq!(second.removed, 1);
     assert_eq!(second.issues, 0);
 }
+
+#[test]
+fn evidence_cleanup_commits_only_when_it_prunes_a_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(Some(directory.path())).unwrap();
+    let account = AccountId::from_bytes([1; 32]);
+    let server = StoreId::from_bytes([2; 16]);
+    let now = 10_300_001;
+    let _ = crate::take_durable_commits_for_test();
+    let empty = store
+        .mailbox()
+        .cleanup_receive_evidence(account, EvidencePool::Contact, now, None)
+        .unwrap();
+    assert_eq!(empty.removed, 0);
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+    assert_eq!(
+        store
+            .mailbox()
+            .cleanup_receive_evidence(account, EvidencePool::Contact, now, None)
+            .unwrap()
+            .removed,
+        0
+    );
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+    broken_prefix(&store, account, server);
+    let _ = crate::take_durable_commits_for_test();
+    let first = store
+        .mailbox()
+        .cleanup_receive_evidence(account, EvidencePool::Contact, now, None)
+        .unwrap();
+    assert_eq!(first.removed, 0);
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+    let second = store
+        .mailbox()
+        .cleanup_receive_evidence(account, EvidencePool::Contact, now, first.next.as_ref())
+        .unwrap();
+    assert_eq!(second.removed, 1);
+    assert_eq!(crate::take_durable_commits_for_test(), 1);
+    drop(store);
+    let reopened = crate::Store::open(Some(directory.path())).unwrap();
+    let _ = crate::take_durable_commits_for_test();
+    let after = reopened
+        .mailbox()
+        .cleanup_receive_evidence(account, EvidencePool::Contact, now, first.next.as_ref())
+        .unwrap();
+    assert_eq!(after.removed, 0);
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+}

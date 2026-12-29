@@ -132,7 +132,10 @@ impl MailboxRepository<'_> {
                 Err(_) => page.issues += 1,
             }
         }
-        tx.commit()?;
+        if page.removed > 0 {
+            crate::db::note_durable_commit();
+            tx.commit()?;
+        }
         Ok(page)
     }
 }

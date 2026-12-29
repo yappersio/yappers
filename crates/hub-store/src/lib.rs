@@ -595,6 +595,8 @@ pub use account_view::{
     take_account_checkpoint_decodes_for_test, take_full_evidence_loads_for_test,
 };
 #[cfg(any(test, feature = "test-support"))]
+pub use db::take_durable_commits_for_test;
+#[cfg(any(test, feature = "test-support"))]
 pub use db::take_durable_writes_for_test;
 
 pub use audio_session::{

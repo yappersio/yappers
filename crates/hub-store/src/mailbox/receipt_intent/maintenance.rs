@@ -125,7 +125,10 @@ impl MailboxRepository<'_> {
                 ext: Default::default(),
             },
         )?;
-        write.commit()?;
+        if queued {
+            crate::db::note_durable_commit();
+            write.commit()?;
+        }
         Ok(queued)
     }
 
@@ -183,7 +186,10 @@ impl MailboxRepository<'_> {
                 .remove(key.as_slice())?;
             removed += 1;
         }
-        write.commit()?;
+        if removed > 0 {
+            crate::db::note_durable_commit();
+            write.commit()?;
+        }
         Ok(ReceiptCleanupPage {
             scanned: page.scanned,
             removed,

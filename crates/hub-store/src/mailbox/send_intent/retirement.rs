@@ -149,7 +149,6 @@ impl MailboxRepository<'_> {
         now_ms: u64,
         after: Option<&SendRetirementCursor>,
     ) -> MailboxResult<SendRetirementPage> {
-        let tx = crate::durable_write(&self.store.database())?;
         let start = [vec![TAG], account.as_bytes().to_vec()].concat();
         let end = [
             start.clone(),
@@ -166,6 +165,7 @@ impl MailboxRepository<'_> {
         if from >= end {
             return Ok(SendRetirementPage::default());
         }
+        let tx = crate::durable_write(&self.store.database())?;
         let entries = tx
             .open_table(schema::MAILBOX_SEND_USAGE)?
             .range(from.as_slice()..end.as_slice())?
@@ -179,6 +179,7 @@ impl MailboxRepository<'_> {
                 .map(|(key, _)| SendRetirementCursor(key.clone())),
             ..SendRetirementPage::default()
         };
+        let mut changed = false;
         for (indexed, encoded) in entries {
             page.scanned += 1;
             let row = tx
@@ -194,12 +195,14 @@ impl MailboxRepository<'_> {
                     // let one uninterpretable index prefix starve known rows.
                     tx.open_table(schema::MAILBOX_SEND_USAGE)?
                         .remove(indexed.as_slice())?;
+                    changed = true;
                     continue;
                 }
                 _ => {
                     page.issues += 1;
                     tx.open_table(schema::MAILBOX_SEND_USAGE)?
                         .remove(indexed.as_slice())?;
+                    changed = true;
                     continue;
                 }
             };
@@ -218,6 +221,7 @@ impl MailboxRepository<'_> {
             if now_ms >= horizon && !pending {
                 remove_in_write(&tx, &row)?;
                 page.removed += 1;
+                changed = true;
             } else if !terminal(&row) && now_ms >= send_deadline(&row) {
                 let mut next = row.clone();
                 next.soft_pending = 0;
@@ -228,9 +232,13 @@ impl MailboxRepository<'_> {
                 };
                 transition_send_in_write(&tx, SendKey::of(&row), row.generation, &next)?;
                 page.expired += 1;
+                changed = true;
             }
         }
-        tx.commit()?;
+        if changed {
+            crate::db::note_durable_commit();
+            tx.commit()?;
+        }
         Ok(page)
     }
 }

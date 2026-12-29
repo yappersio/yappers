@@ -140,3 +140,138 @@ fn a_future_staged_control_reports_the_exact_snapshot_retry_instead_of_going_idl
         1
     );
 }
+
+#[test]
+fn claim_commits_only_when_a_row_or_cursor_changes_and_changes_survive_reopen() {
+    let (f, recipient, request) = fixture();
+    let copy = sealed(&recipient, &request);
+    let account = f.local.account();
+    let store = Fixture::stores()[0];
+    let _ = crate::take_durable_commits_for_test();
+    assert!(
+        f.store
+            .mailbox()
+            .claim_control_due(account, 1100, 64)
+            .unwrap()
+            .jobs
+            .is_empty()
+    );
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+    assert!(
+        f.store
+            .mailbox()
+            .claim_control_due(account, 1100, 64)
+            .unwrap()
+            .jobs
+            .is_empty()
+    );
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+    f.store
+        .mailbox()
+        .try_stage_control(account, store, &copy, 1100)
+        .unwrap();
+    let _ = crate::take_durable_commits_for_test();
+    assert_eq!(
+        f.store
+            .mailbox()
+            .claim_control_due(account, 1100, 64)
+            .unwrap()
+            .jobs
+            .len(),
+        1
+    );
+    assert_eq!(crate::take_durable_commits_for_test(), 1);
+    let _ = crate::take_durable_commits_for_test();
+    assert!(
+        f.store
+            .mailbox()
+            .claim_control_due(account, 1100, 64)
+            .unwrap()
+            .jobs
+            .is_empty()
+    );
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+    let Fixture {
+        store: owned,
+        directory,
+        ..
+    } = f;
+    drop(owned);
+    let reopened = crate::Store::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        reopened
+            .mailbox()
+            .claim_control_due(account, 31_100, 64)
+            .unwrap()
+            .jobs
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn request_cleanup_commits_only_when_it_removes_a_row() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(Some(directory.path())).unwrap();
+    let account = AccountId::from_bytes([1; 32]);
+    let _ = crate::take_durable_commits_for_test();
+    let empty = store
+        .mailbox()
+        .cleanup_request_events(account, 1000, RequestCleanupCursor::default())
+        .unwrap();
+    assert_eq!(empty.removed, 0);
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+    let row = hub_core::mailbox::storage_types::client_ticket::ClientControlSemanticRow {
+        account,
+        peer: AccountId::from_bytes([2; 32]),
+        kind: ClientControlKind::TICKET_EXCHANGE,
+        logical: [9; 16],
+        body: BoundedBytes::new(vec![1]).unwrap(),
+        identity: [4; 32],
+        not_after: 1000,
+        handled: false,
+        ext: Default::default(),
+    };
+    let key = crate::mailbox::requests::semantic::key(&row);
+    let tx = crate::durable_write(&store.database()).unwrap();
+    crate::mailbox::control::persistence::put(
+        &tx,
+        schema::MAILBOX_CONTROL,
+        &key,
+        &encode_canonical_body(&row).unwrap(),
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let _ = crate::take_durable_commits_for_test();
+    let kept = store
+        .mailbox()
+        .cleanup_request_events(account, 999, RequestCleanupCursor::default())
+        .unwrap();
+    assert_eq!(kept.scanned, 1);
+    assert_eq!(kept.removed, 0);
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+    let _ = crate::take_durable_commits_for_test();
+    let again = store
+        .mailbox()
+        .cleanup_request_events(account, 999, RequestCleanupCursor::default())
+        .unwrap();
+    assert_eq!(again.removed, 0);
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+    let _ = crate::take_durable_commits_for_test();
+    let removed = store
+        .mailbox()
+        .cleanup_request_events(account, 1000, RequestCleanupCursor::default())
+        .unwrap();
+    assert_eq!(removed.removed, 1);
+    assert_eq!(crate::take_durable_commits_for_test(), 1);
+    drop(store);
+    let reopened = crate::Store::open(Some(directory.path())).unwrap();
+    let _ = crate::take_durable_commits_for_test();
+    let after = reopened
+        .mailbox()
+        .cleanup_request_events(account, 1000, RequestCleanupCursor::default())
+        .unwrap();
+    assert_eq!(after.scanned, 0);
+    assert_eq!(after.removed, 0);
+    assert_eq!(crate::take_durable_commits_for_test(), 0);
+}
