@@ -15,7 +15,10 @@ use hub_core::wire::{Ed25519PublicKey, Ed25519Signature, X25519PublicKey};
 use rand_core::{CryptoRng, TryCryptoRng, TryRng};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::{CryptoError, EntropySource};
+use crate::{
+    CryptoError, EntropySource,
+    checked::{self, Check},
+};
 
 const HPKE_KEY_SLOT_INFO: &[u8] = b"hub.hpke-key-slot.v1";
 
@@ -61,12 +64,19 @@ pub(crate) fn verify_strict(
     message: &[u8],
     signature: Ed25519Signature,
 ) -> Result<(), CryptoError> {
-    let verifying_key = VerifyingKey::from_bytes(public_key.as_bytes())
-        .map_err(|_| CryptoError::InvalidPublicKey)?;
-    let signature = Signature::from_bytes(signature.as_bytes());
-    verifying_key
-        .verify_strict(message, &signature)
-        .map_err(|_| CryptoError::InvalidSignature)
+    let inputs = [
+        public_key.as_bytes().as_slice(),
+        signature.as_bytes(),
+        message,
+    ];
+    checked::once(Check::Ed25519Strict, &inputs, || {
+        let verifying_key = VerifyingKey::from_bytes(public_key.as_bytes())
+            .map_err(|_| CryptoError::InvalidPublicKey)?;
+        let signature = Signature::from_bytes(signature.as_bytes());
+        verifying_key
+            .verify_strict(message, &signature)
+            .map_err(|_| CryptoError::InvalidSignature)
+    })
 }
 
 pub(crate) struct HpkeRecipientSecret {
@@ -367,13 +377,15 @@ pub(crate) fn unwrap_key_with_info(
 }
 
 pub(crate) fn validate_hpke_public_key(public_key: X25519PublicKey) -> Result<(), CryptoError> {
-    let encapsulated_key =
-        <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(public_key.as_bytes())
-            .map_err(|_| CryptoError::InvalidPublicKey)?;
-    let (validation_secret, _) = X25519HkdfSha256::derive_keypair(&[0x42_u8; 32]);
-    X25519HkdfSha256::decap(&validation_secret, None, &encapsulated_key)
-        .map(|_| ())
-        .map_err(|_| CryptoError::InvalidPublicKey)
+    checked::once(Check::HpkeKey, &[public_key.as_bytes()], || {
+        let encapsulated_key =
+            <X25519HkdfSha256 as Kem>::EncappedKey::from_bytes(public_key.as_bytes())
+                .map_err(|_| CryptoError::InvalidPublicKey)?;
+        let (validation_secret, _) = X25519HkdfSha256::derive_keypair(&[0x42_u8; 32]);
+        X25519HkdfSha256::decap(&validation_secret, None, &encapsulated_key)
+            .map(|_| ())
+            .map_err(|_| CryptoError::InvalidPublicKey)
+    })
 }
 
 fn hpke_seal_with_rng(
