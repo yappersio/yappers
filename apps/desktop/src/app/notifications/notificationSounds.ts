@@ -12,8 +12,12 @@
 // laptop or a phone), so it is suspended once the last sound's tail and a short grace have passed,
 // and the next sound resumes it. The interface cues (`app/sounds`) borrow this same context
 // (`withContext`), so one context and one rule serve every sound of the app.
+// A context whose sound device failed (a driver or an audio mixer restarted under it) can stay
+// silent for good while it still says it runs. Its clock tells: after each sound the player looks
+// whether the clock moved, and if not it opens a new context and plays that sound once more.
 
 import type { ExperienceId } from "../../shared/theme/experiences";
+import { logSuppressed } from "./notificationGateLog";
 import {
   SOUND_PALETTES,
   type SoundKind,
@@ -38,7 +42,7 @@ export type SoundContext = Pick<
   | "sampleRate"
   | "state"
   | "suspend"
->;
+> & { close?: AudioContext["close"] };
 
 export interface SoundPlayer {
   /** Schedules the `kind` sound of `experience`'s palette at `volume` (0-100); false if none sounds. */
@@ -66,6 +70,9 @@ const NOISE_SECONDS = 0.25;
 const LEAD_IN = 0.01;
 /** The context stays awake this long after the last sound's tail, so a burst of sounds never flaps it. */
 export const SUSPEND_GRACE_MS = 2_000;
+
+/** A context whose clock has not moved this long after a sound was asked for is dead. */
+export const CLOCK_CHECK_MS = 1_000;
 
 /** The timers the player suspends with; tests pass their own. */
 export interface SoundTimers {
@@ -101,6 +108,8 @@ function browserContext(): SoundContext | null {
 export function createSoundPlayer(
   createContext: () => SoundContext | null = browserContext,
   timers: SoundTimers = realTimers,
+  /** Hears that a dead context was replaced, for the log. */
+  onStuck: () => void = () => undefined,
 ): SharedSoundPlayer {
   let context: SoundContext | null = null;
   let output: GainNode | null = null;
@@ -108,6 +117,9 @@ export function createSoundPlayer(
   let suspension: unknown = null;
   /** When the sounds scheduled so far end, in context time. */
   let silentAt = 0;
+  /** The pending look at the clock, and how the newest sound since it was asked for plays again. */
+  let check: unknown = null;
+  let swallowed: () => void = () => undefined;
 
   /** Suspends the context once `silentAt` and the grace have passed, unless another sound moves them. */
   function rest(awake: SoundContext): void {
@@ -119,7 +131,37 @@ export function createSoundPlayer(
     }, wait);
   }
 
+  /** Lets the context go; the next sound opens a new one. */
+  function discard(): void {
+    if (suspension !== null) timers.clear(suspension);
+    suspension = null;
+    if (check !== null) timers.clear(check);
+    check = null;
+    const dead = context;
+    context = null;
+    output = null;
+    noise = null;
+    silentAt = 0;
+    if (dead !== null && dead.state !== "closed") void dead.close?.().catch(() => undefined);
+  }
+
+  /** Replaces `asked` when its clock still stands where it was, and plays the newest sound again. */
+  function confirm(asked: SoundContext, again: () => void): void {
+    swallowed = again;
+    if (check !== null) return;
+    const before = asked.currentTime;
+    check = timers.set(() => {
+      check = null;
+      if (context !== asked || asked.currentTime > before) return;
+      const replay = swallowed;
+      onStuck();
+      discard();
+      replay();
+    }, CLOCK_CHECK_MS);
+  }
+
   function ensure(): { context: SoundContext; output: GainNode; noise: AudioBuffer } | null {
+    if (context?.state === "closed") discard();
     if (context === null) {
       const created = createContext();
       if (created === null) return null;
@@ -142,23 +184,36 @@ export function createSoundPlayer(
       noise = buffer;
     }
     // WebKit also interrupts a context when the app loses its audio session.
-    if (context.state !== "running" && context.state !== "closed") void context.resume().catch(() => undefined);
+    if (context.state !== "running") void context.resume().catch(() => undefined);
     return output === null || noise === null ? null : { context, output, noise };
+  }
+
+  function sound(
+    kind: SoundKind,
+    experience: ExperienceId,
+    level: number,
+    again: () => void,
+  ): boolean {
+    const ready = ensure();
+    if (ready === null) return false;
+    confirm(ready.context, again);
+    const start = ready.context.currentTime + LEAD_IN;
+    ready.output.gain.setValueAtTime(level, start);
+    const score = SOUND_PALETTES[experience][kind];
+    for (const voice of score) schedule(ready.context, ready.output, voice, start, ready.noise);
+    silentAt = Math.max(silentAt, start + scoreEnd(score));
+    rest(ready.context);
+    return true;
   }
 
   return {
     play(kind, experience, volume) {
       const level = volumeLevel(volume);
       if (level <= 0) return false;
-      const ready = ensure();
-      if (ready === null) return false;
-      const start = ready.context.currentTime + LEAD_IN;
-      ready.output.gain.setValueAtTime(level, start);
-      const score = SOUND_PALETTES[experience][kind];
-      for (const voice of score) schedule(ready.context, ready.output, voice, start, ready.noise);
-      silentAt = Math.max(silentAt, start + scoreEnd(score));
-      rest(ready.context);
-      return true;
+      // Once more on a new context; one that is dead too is let go without another try.
+      return sound(kind, experience, level, () => {
+        sound(kind, experience, level, () => undefined);
+      });
     },
     prime() {
       const ready = ensure();
@@ -167,6 +222,7 @@ export function createSoundPlayer(
     withContext(build) {
       const ready = ensure();
       if (ready === null) return false;
+      confirm(ready.context, () => undefined);
       try {
         silentAt = Math.max(silentAt, build(ready.context));
       } finally {
@@ -179,7 +235,8 @@ export function createSoundPlayer(
 }
 
 /** The one player every sound of the app goes through, so its audio context is created once. */
-export const soundPlayer: SharedSoundPlayer = createSoundPlayer();
+export const soundPlayer: SharedSoundPlayer = createSoundPlayer(browserContext, realTimers, () =>
+  logSuppressed("other", "sound_stuck"));
 
 function schedule(
   context: SoundContext,

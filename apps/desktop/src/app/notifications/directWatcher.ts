@@ -53,6 +53,7 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
     if (result.seen !== undefined) {
       rememberBounded(seen, peerAccountId, result.seen, MAX_WATCHED_CONVERSATIONS);
     }
+    if (result.alreadyRead) logSuppressed("directMessage", "already_read");
     const newest = result.fresh[0];
     const contact = account.contacts.find((candidate) => candidate.accountId === peerAccountId);
     if (newest === undefined || contact === undefined) return;

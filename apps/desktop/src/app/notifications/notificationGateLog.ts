@@ -25,7 +25,9 @@ export type GateReason =
   | "not_current"
   | "decision_null"
   | "group_silent"
-  | "chat_locked";
+  | "chat_locked"
+  | "already_read"
+  | "sound_stuck";
 
 const KNOWN_KINDS = new Set([
   "directMessage",

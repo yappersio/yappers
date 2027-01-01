@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { EXPERIENCE_IDS } from "../../shared/theme/experiences";
 import {
+  CLOCK_CHECK_MS,
   SOUND_COOLDOWN_MS,
   SUSPEND_GRACE_MS,
   createNotificationSounds,
@@ -418,6 +419,68 @@ describe("installAudioPriming", () => {
   });
 });
 
+describe("a context whose sound device died", () => {
+  function manual() {
+    const due = new Map<number, () => void>();
+    let next = 0;
+    const timers: SoundTimers = {
+      set(callback, ms) {
+        next += 1;
+        if (ms === CLOCK_CHECK_MS) due.set(next, callback);
+        return next;
+      },
+      clear: (handle) => void due.delete(handle as number),
+    };
+    const look = () => {
+      const callbacks = [...due.values()];
+      due.clear();
+      callbacks.forEach((callback) => callback());
+    };
+    return { timers, due, look };
+  }
+
+  it("is replaced when its clock stands still, and the newest sound plays once on the new one", () => {
+    const made = [fakeContext(), fakeContext()];
+    const createContext = vi.fn(() => made[createContext.mock.calls.length - 1].context);
+    const { timers, due, look } = manual();
+    const stuck = vi.fn();
+    const player = createSoundPlayer(createContext, timers, stuck);
+    player.play("message", "pixel", 80);
+    player.play("mention", "pixel", 80);
+    expect(due.size).toBe(1);
+    look();
+    expect(stuck).toHaveBeenCalledTimes(1);
+    expect(createContext).toHaveBeenCalledTimes(2);
+    expect(made[1].oscillators).toHaveLength(SOUND_PALETTES.pixel.mention.length);
+    made[1].raw.currentTime += 1;
+    look();
+    expect(createContext).toHaveBeenCalledTimes(2);
+  });
+
+  it("tries a sound no more than twice, and the next sound starts afresh", () => {
+    const createContext = vi.fn(() => fakeContext().context);
+    const { timers, due, look } = manual();
+    const player = createSoundPlayer(createContext, timers);
+    player.play("message", "sky", 80);
+    look();
+    look();
+    expect(due.size).toBe(0);
+    expect(createContext).toHaveBeenCalledTimes(2);
+    player.play("message", "sky", 80);
+    expect(createContext).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps a context whose clock moves", () => {
+    const fake = fakeContext();
+    const createContext = vi.fn(() => fake.context);
+    const { timers, look } = manual();
+    createSoundPlayer(createContext, timers).play("message", "sky", 80);
+    fake.raw.currentTime += 0.5;
+    look();
+    expect(createContext).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("the audio context rests", () => {
   /** Timers the test fires by hand, keyed by their delay. */
   function manualTimers() {
@@ -425,6 +488,8 @@ describe("the audio context rests", () => {
     let next = 0;
     const timers: SoundTimers = {
       set(callback, ms) {
+        // The look at the clock has its own tests.
+        if (ms === CLOCK_CHECK_MS) return null;
         next += 1;
         pending.set(next, { callback, ms });
         return next;
@@ -518,6 +583,8 @@ describe("the audio context lent to the interface cues", () => {
     const log: { ms: number; fire(): void; live: boolean }[] = [];
     const timers: SoundTimers = {
       set(callback, ms) {
+        // The look at the clock has its own tests.
+        if (ms === CLOCK_CHECK_MS) return null;
         const entry = {
           ms,
           live: true,

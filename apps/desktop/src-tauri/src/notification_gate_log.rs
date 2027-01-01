@@ -40,6 +40,8 @@ pub fn log_notification_gate(kind: String, outcome: String, reason: String) {
         "decision_null",
         "group_silent",
         "chat_locked",
+        "already_read",
+        "sound_stuck",
     ];
     let known = |list: &[&'static str], value: &str| {
         list.iter()

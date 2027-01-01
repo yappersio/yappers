@@ -28,18 +28,22 @@ export interface NewDirectMessages {
   fresh: ConversationMessageSnapshot[];
   /** The newest archive sequence now looked at. */
   seen: string | undefined;
+  /** A new message came already covered by a read mark another device wrote: it stays silent. */
+  alreadyRead: boolean;
 }
 
 export function detectNewDirectMessages(input: NewDirectMessagesInput): NewDirectMessages {
   const { seen, messages, readThroughSeq, readThroughCreatedAtMs, startedAtMs } = input;
-  const fresh = messages.filter(
+  const arrived = messages.filter(
     (message) =>
       message.direction === "incoming" &&
       (readThroughSeq === null || compareDecimalStrings(message.archiveSeq, readThroughSeq) > 0) &&
-      (readThroughCreatedAtMs === null || message.createdAtMs > readThroughCreatedAtMs) &&
       (seen === undefined
         ? message.admittedAtMs >= startedAtMs
         : compareDecimalStrings(message.archiveSeq, seen) > 0),
+  );
+  const fresh = arrived.filter(
+    (message) => readThroughCreatedAtMs === null || message.createdAtMs > readThroughCreatedAtMs,
   );
   let newest = seen;
   for (const message of messages) {
@@ -47,5 +51,5 @@ export function detectNewDirectMessages(input: NewDirectMessagesInput): NewDirec
       newest = message.archiveSeq;
     }
   }
-  return { fresh, seen: newest };
+  return { fresh, seen: newest, alreadyRead: fresh.length === 0 && arrived.length > 0 };
 }
