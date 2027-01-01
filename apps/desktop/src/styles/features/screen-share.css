@@ -235,6 +235,58 @@
 }
 
 /* ------------------------------------------------------------------------
+ * The remote-control grant: who asks, then the two choices of this grant.
+ */
+.hub-scope-control-grant.hub-part-body {
+  display: grid;
+  gap: var(--hub-space-5);
+  min-width: 0;
+}
+
+.hub-scope-control-grant .hub-part-person {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+.hub-scope-control-grant .hub-part-who {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hub-scope-control-grant .hub-part-who > strong {
+  overflow-wrap: anywhere;
+}
+
+.hub-scope-control-grant .hub-part-contact {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  color: var(--hub-warning-ink);
+}
+
+.hub-scope-control-grant .hub-part-contact[data-known] {
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-control-grant .hub-part-who > small {
+  color: var(--hub-text-secondary);
+}
+
+.hub-scope-control-grant .hub-part-options {
+  display: grid;
+  gap: var(--hub-space-4);
+  padding-block-start: var(--hub-space-4);
+  border-block-start: 1px solid var(--hub-border-subtle);
+}
+
+.hub-scope-control-grant .hub-scope-switch.hub-part-label {
+  white-space: normal;
+}
+
+/* ------------------------------------------------------------------------
  * The Go Live modal: two large cards, the two segmented fields, the estimate, the note.
  */
 .hub-scope-go-live.hub-part-body {

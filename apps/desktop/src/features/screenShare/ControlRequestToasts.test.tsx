@@ -20,7 +20,7 @@ describe("the sharer's control request", () => {
       "Ada wants to control your mouse and keyboard.",
     );
     expect(text.controlRequestBody).toBe(
-      "They will have full access to your desktop on the shared screen and can open any app or setting there, even with system shortcuts off.",
+      "This person can use everything on the shared screen, including opening apps and changing settings.",
     );
     expect(text.controlCtrlAltDel).toBe("Ctrl+Alt+Del can't be sent.");
 
@@ -36,8 +36,9 @@ describe("the sharer's control request", () => {
         inline
       />,
     );
-    expect(textContent(parseMarkup(markup))).toContain("Ada wants to control your mouse and keyboard.");
-    expect(textContent(parseMarkup(markup))).toContain("They will have full access to your desktop on the shared screen and can open any app or setting there, even with system shortcuts off.");
+    expect(textContent(parseMarkup(markup))).toContain("Allow remote control?");
+    expect(textContent(parseMarkup(markup))).toContain("Ada");
+    expect(textContent(parseMarkup(markup))).toContain("This person can use everything on the shared screen, including opening apps and changing settings.");
     expect(textContent(parseMarkup(markup))).toContain("Ctrl+Alt+Del can't be sent.");
   });
 

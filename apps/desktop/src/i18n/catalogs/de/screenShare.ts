@@ -265,11 +265,12 @@ export const screenShareMessages = {
     "Ein sanfter Rahmen markiert den gesteuerten Bildschirm. Die Beenden-Schaltfläche bleibt immer sichtbar.",
   controlRequestTitle: (name: string) =>
     `${name} möchte deine Maus und Tastatur steuern.`,
+  controlGrantTitle: "Fernsteuerung erlauben?",
   controlRequestBody:
-    "Sie haben vollen Zugriff auf deinen Desktop auf dem geteilten Bildschirm und können dort jede App und Einstellung öffnen, auch wenn Systemkürzel aus sind.",
+    "Diese Person kann alles auf dem geteilten Bildschirm nutzen, auch Apps öffnen und Einstellungen ändern.",
   controlAllowShortcuts: "Systemkürzel erlauben",
   controlAllowShortcutsHint:
-    "Windows-Taste, Alt+Tab und ähnliche Systemkürzel. Standardmäßig aus.",
+    "Windows-Taste, Alt+Tab und Ähnliches.",
   controlContact: "In deinen Kontakten",
   controlNotContact: "Nicht in deinen Kontakten",
   controlAccountCode: (code: string) => `Kontocode ${code}`,

@@ -4,13 +4,15 @@
 // per-grant system-shortcut opt-in, and only then grants. Ignored, the request expires with the
 // host's 30 s. Mounted once by the shell, so a request outlives any panel. Renders nothing itself.
 
-import { BadgeCheck } from "lucide-react";
+import { BadgeCheck, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { answerControlRequest } from "../../bridge/screenShareBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { accountFingerprint } from "../../shared/format/accountFingerprint";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { toast, type ToastId } from "../../shared/ui/overlay/toast";
@@ -173,11 +175,16 @@ export function ControlGrantDialogView({
 }) {
   const { messages } = useI18n();
   const text = messages.screenShare;
+  const refused = availability === "accessibility" ? text.controlAccessibility
+    : availability === "wayland" ? text.controlWayland
+      : availability === "elevated" ? text.controlElevated
+        : availability === "unverified" ? text.controlUnverified
+          : null;
   return (
     <HubDialog
       open
       onClose={onDecline}
-      title={text.controlRequestTitle(name)}
+      title={text.controlGrantTitle}
       description={text.controlRequestBody}
       role="alertdialog"
       closeLabel={text.controlDecline}
@@ -191,38 +198,39 @@ export function ControlGrantDialogView({
         </>
       }
     >
-      <p data-part="control-identity">
-        {contact === true && <BadgeCheck size={16} aria-hidden="true" />}
-        {contact === true ? text.controlContact : text.controlNotContact}
-        {accountId !== undefined && (
-          <code> · {text.controlAccountCode(accountFingerprint(accountId))}</code>
-        )}
-      </p>
-      <p data-part="control-note">{text.controlCtrlAltDel}</p>
-      {availability === "accessibility" && (
-        <p data-part="control-accessibility" role="alert">{text.controlAccessibility}</p>
-      )}
-      {availability === "wayland" && (
-        <p data-part="control-wayland" role="alert">{text.controlWayland}</p>
-      )}
-      {availability === "elevated" && (
-        <p data-part="control-elevated" role="alert">{text.controlElevated}</p>
-      )}
-      {availability === "unverified" && (
-        <p data-part="control-unverified" role="alert">{text.controlUnverified}</p>
-      )}
-      <HubSwitch
-        checked={glow}
-        label={text.controlGlow}
-        description={text.controlGlowHint}
-        onCheckedChange={onGlow}
-      />
-      <HubSwitch
-        checked={allowShortcuts}
-        label={text.controlAllowShortcuts}
-        description={text.controlAllowShortcutsHint}
-        onCheckedChange={onAllowShortcuts}
-      />
+      <div data-scope="control-grant" data-part="body"
+        className="hub-has-scope hub-scope-control-grant hub-has-part hub-part-body">
+        <div data-part="person" className="hub-has-part hub-part-person">
+          {accountId !== undefined && <HubAvatar seed={accountId} name={name} size="lg" standalone={false} />}
+          <div data-part="who" className="hub-has-part hub-part-who">
+            <strong data-type="row-title" data-user-text="" dir="auto">{name}</strong>
+            <span data-part="contact" data-type="caption" data-known={contact === true ? "" : undefined}
+              className="hub-has-part hub-part-contact">
+              {contact === true ? <BadgeCheck size={15} aria-hidden="true" />
+                : <TriangleAlert size={15} aria-hidden="true" />}
+              {contact === true ? text.controlContact : text.controlNotContact}
+            </span>
+            {accountId !== undefined && (
+              <small data-type="caption" data-numeric="">{text.controlAccountCode(accountFingerprint(accountId))}</small>
+            )}
+          </div>
+        </div>
+        {refused !== null && <HubCallout tone="warning">{refused}</HubCallout>}
+        <div data-part="options" className="hub-has-part hub-part-options">
+          <HubSwitch
+            checked={allowShortcuts}
+            label={text.controlAllowShortcuts}
+            description={`${text.controlAllowShortcutsHint} ${text.controlCtrlAltDel}`}
+            onCheckedChange={onAllowShortcuts}
+          />
+          <HubSwitch
+            checked={glow}
+            label={text.controlGlow}
+            description={text.controlGlowHint}
+            onCheckedChange={onGlow}
+          />
+        </div>
+      </div>
     </HubDialog>
   );
 }

@@ -268,16 +268,17 @@ export const screenShareMessages: MessageCatalog["screenShare"] = {
   controlGlowHint: "Kontrol edilen ekranı yumuşak bir çerçeve işaretler. Durdur düğmesi her durumda kalır.",
   controlRequestTitle: (name: string) =>
     `${name} farenin ve klavyenin kontrolünü istiyor.`,
+  controlGrantTitle: "Uzaktan kontrole izin ver?",
   controlRequestBody:
-    "Paylaşılan ekranda masaüstüne tam erişimi olacak ve sistem kısayolları kapalı olsa bile oradaki her uygulamayı ve ayarı açabilecek.",
+    "Bu kişi paylaştığın ekrandaki her şeyi kullanabilir; uygulama açabilir, ayar değiştirebilir.",
   controlAllowShortcuts: "Sistem kısayollarına izin ver",
   controlAllowShortcutsHint:
-    "Windows tuşu, Alt+Tab ve benzeri sistem kısayolları. Varsayılan olarak kapalı.",
-  controlContact: "Kişilerinizde",
-  controlNotContact: "Kişilerinizde değil",
+    "Windows tuşu, Alt+Tab ve benzerleri.",
+  controlContact: "Arkadaşın",
+  controlNotContact: "Arkadaşın değil",
   controlAccountCode: (code: string) => `Hesap kodu ${code}`,
   controlUnverified: "Uzaktan kontrol bu platformda henüz kullanılamıyor.",
-  controlElevated: "Yappers yönetici olarak çalışıyor. Kontrole izin vermek için normal olarak yeniden başlatın.",
+  controlElevated: "Yappers yönetici olarak çalışıyor. Kontrole izin vermek için normal şekilde yeniden başlat.",
   controlCtrlAltDel: "Ctrl+Alt+Del gönderilemez.",
   controlAllow: "İzin ver",
   controlDecline: "Reddet",

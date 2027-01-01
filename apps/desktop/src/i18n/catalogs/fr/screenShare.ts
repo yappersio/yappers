@@ -265,16 +265,17 @@ export const screenShareMessages = {
     "Une bordure douce marque l'écran contrôlé. Le bouton Arrêter reste toujours visible.",
   controlRequestTitle: (name: string) =>
     `${name} veut contrôler ta souris et ton clavier.`,
+  controlGrantTitle: "Autoriser le contrôle à distance ?",
   controlRequestBody:
-    "Cette personne aura un accès complet à ton bureau sur l'écran partagé et pourra y ouvrir n'importe quelle app ou réglage, même avec les raccourcis système désactivés.",
+    "Cette personne pourra tout utiliser sur l'écran partagé, y compris ouvrir des apps et modifier des réglages.",
   controlAllowShortcuts: "Autoriser les raccourcis système",
   controlAllowShortcutsHint:
-    "Touche Windows, Alt+Tab et raccourcis système similaires. Désactivé par défaut.",
-  controlContact: "Dans vos contacts",
-  controlNotContact: "Pas dans vos contacts",
+    "Touche Windows, Alt+Tab et similaires.",
+  controlContact: "Dans tes contacts",
+  controlNotContact: "Pas dans tes contacts",
   controlAccountCode: (code: string) => `Code du compte ${code}`,
   controlUnverified: "Le contrôle à distance n'est pas encore disponible sur cette plateforme.",
-  controlElevated: "Yappers s'exécute en tant qu'administrateur. Redémarrez-le normalement pour autoriser le contrôle.",
+  controlElevated: "Yappers s'exécute en tant qu'administrateur. Redémarre-le normalement pour autoriser le contrôle.",
   controlCtrlAltDel: "Ctrl+Alt+Suppr ne peut pas être envoyé.",
   controlAllow: "Autoriser",
   controlDecline: "Refuser",

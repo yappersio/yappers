@@ -262,11 +262,12 @@ export const screenShareMessages = {
     "A soft border marks the controlled screen. The Stop pill stays either way.",
   controlRequestTitle: (name: string) =>
     `${name} wants to control your mouse and keyboard.`,
+  controlGrantTitle: "Allow remote control?",
   controlRequestBody:
-    "They will have full access to your desktop on the shared screen and can open any app or setting there, even with system shortcuts off.",
+    "This person can use everything on the shared screen, including opening apps and changing settings.",
   controlAllowShortcuts: "Allow system shortcuts",
   controlAllowShortcutsHint:
-    "Windows, Alt+Tab and similar system shortcuts. Off by default.",
+    "The Windows key, Alt+Tab and the like.",
   controlContact: "In your contacts",
   controlNotContact: "Not in your contacts",
   controlAccountCode: (code: string) => `Account code ${code}`,

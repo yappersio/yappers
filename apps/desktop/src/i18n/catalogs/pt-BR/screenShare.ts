@@ -262,11 +262,12 @@ export const screenShareMessages = {
     "Uma borda suave marca a tela controlada. O botão Parar fica sempre visível.",
   controlRequestTitle: (name: string) =>
     `${name} quer controlar seu mouse e teclado.`,
+  controlGrantTitle: "Permitir o controle remoto?",
   controlRequestBody:
-    "Essa pessoa terá acesso total à sua área de trabalho na tela compartilhada e poderá abrir qualquer app ou configuração nela, mesmo com os atalhos do sistema desativados.",
+    "Essa pessoa poderá usar tudo na tela compartilhada, inclusive abrir apps e mudar configurações.",
   controlAllowShortcuts: "Permitir atalhos do sistema",
   controlAllowShortcutsHint:
-    "Tecla Windows, Alt+Tab e atalhos do sistema parecidos. Desativado por padrão.",
+    "Tecla Windows, Alt+Tab e similares.",
   controlContact: "Nos seus contatos",
   controlNotContact: "Não está nos seus contatos",
   controlAccountCode: (code: string) => `Código da conta ${code}`,
