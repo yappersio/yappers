@@ -1,6 +1,5 @@
 import { callMediaRuntime } from "./callMediaRuntime";
 import { useCallMedia } from "./useCallMedia";
-import { cameraOn } from "../screenShare/publishers";
 import { Eye, ScreenShare, ScreenShareOff } from "lucide-react";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useState, type ReactNode } from "react";
@@ -62,16 +61,14 @@ export function ScreenSharePanelSection({
   const mobile = isMobileRuntime();
   // A screen, or a video device where the page streams one but captures no screen (Linux).
   const canCapture = shareButton && !mobile && capabilities !== null && canGoLive(capabilities);
-  // A DM call's camera is no screen share: the call view shows it, and the watch of it.
-  const camera = cameraOn();
   const watched = media.watchedScreen === null ? null
     : parseMediaKey(media.watchedScreen)?.peer ?? null;
   return (
     <ScreenSharePanelView
       canCapture={canCapture}
       canShare={canShare}
-      sharing={!camera && (share.phase === "live" || share.phase === "stopping")}
-      starting={!camera && (share.phase === "picking" || share.phase === "starting")}
+      sharing={share.phase === "live" || share.phase === "stopping"}
+      starting={share.phase === "picking" || share.phase === "starting"}
       watchedName={watched === null ? null : sharerName(watched)}
       live={<ShareLiveSection nameOf={nameOf} />}
       dialog={
@@ -211,9 +208,8 @@ export function ShareScreenIconButton({
   const capabilities: ScreenShareCapabilities | null = useScreenShareCapabilities();
   const share = useShareState();
   const goLive = useGoLive();
-  const camera = cameraOn();
-  const sharing = !camera && (share.phase === "live" || share.phase === "stopping");
-  const starting = !camera && (share.phase === "picking" || share.phase === "starting");
+  const sharing = share.phase === "live" || share.phase === "stopping";
+  const starting = share.phase === "picking" || share.phase === "starting";
   const foldsCard = sharing && onSharingPress !== undefined;
   const label = sharing
     ? foldsCard

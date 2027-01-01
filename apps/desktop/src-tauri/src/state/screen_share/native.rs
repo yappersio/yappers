@@ -340,7 +340,7 @@ pub(super) trait RunningCapture: Send {
 pub(super) trait CapturePlatform: Send + Sync {
     /// Shows the picker for `surface`'s kind of source.
     fn pick(&self, surface: SurfaceDto) -> BoxFuture<Result<PickOutcome, CaptureFailure>>;
-    /// Closes an open picker as cancelled: the app locked.
+    /// Closes the platform picker as cancelled.
     fn cancel_pick(&self);
     /// Starts capturing `source` at `config`, handing what it makes to `sink`.
     fn start(
@@ -424,6 +424,8 @@ struct NativeState {
 /// the capture running now.
 pub(super) struct NativeShare {
     platform: Arc<dyn CapturePlatform>,
+    picker: Arc<OpenPicker>,
+    pick_id: Arc<()>,
     link: Arc<dyn ShareLink>,
     state: Mutex<NativeState>,
     /// The number of the capture whose frames count; frames of any other are
@@ -523,12 +525,32 @@ fn config_of(
 /// closed as cancelled.
 const PICK_TIMEOUT: Duration = Duration::from_secs(120);
 
+// The system has one picker. Registering it and cancelling its owner share one lock.
+type OpenPicker = Mutex<Option<Arc<()>>>;
+
 /// The picker's answer for `surface`, cancelled once [`PICK_TIMEOUT`] passed.
 async fn pick_within(
     platform: &Arc<dyn CapturePlatform>,
     surface: SurfaceDto,
+    picker: &OpenPicker,
+    share: Option<&NativeShare>,
 ) -> Result<PickOutcome, DesktopStateError> {
-    match tokio::time::timeout(PICK_TIMEOUT, platform.pick(surface)).await {
+    let id = share.map_or_else(|| Arc::new(()), |owner| Arc::clone(&owner.pick_id));
+    let pending = {
+        let mut current = lock(picker);
+        if share.is_some_and(|owner| owner.is_closed()) {
+            return Ok(PickOutcome::Cancelled);
+        }
+        *current = Some(Arc::clone(&id));
+        platform.pick(surface)
+    };
+    let answer = tokio::time::timeout(PICK_TIMEOUT, pending).await;
+    let mut current = lock(picker);
+    if !current.as_ref().is_some_and(|open| Arc::ptr_eq(open, &id)) {
+        return Ok(PickOutcome::Cancelled);
+    }
+    *current = None;
+    match answer {
         Ok(answer) => answer.map_err(CaptureFailure::error),
         Err(_) => {
             platform.cancel_pick();
@@ -580,6 +602,7 @@ impl NativeShare {
     /// after this returns.
     pub(super) async fn start(
         platform: Arc<dyn CapturePlatform>,
+        picker: Arc<OpenPicker>,
         link: Arc<dyn ShareLink>,
         source: PickedSource,
         quality: ShareQuality,
@@ -589,6 +612,8 @@ impl NativeShare {
         let config = config_of(&source, quality, quality.resolution, rate)?;
         let share = Arc::new(Self {
             platform,
+            picker,
+            pick_id: Arc::new(()),
             link,
             state: Mutex::new(NativeState {
                 source,
@@ -785,7 +810,7 @@ impl NativeShare {
             return self.restart(|_| {}, Some(source)).await;
         }
         let surface = lock(&self.state).source.surface;
-        match pick_within(&self.platform, surface).await? {
+        match pick_within(&self.platform, surface, &self.picker, Some(self)).await? {
             PickOutcome::Cancelled => Err(cancelled()),
             PickOutcome::Picked(source) => self.restart(|_| {}, Some(source)).await,
         }
@@ -915,6 +940,16 @@ impl NativeShare {
     pub(super) fn close(&self) -> bool {
         if self.closed.swap(true, Ordering::AcqRel) {
             return false;
+        }
+        {
+            let mut current = lock(&self.picker);
+            if current
+                .as_ref()
+                .is_some_and(|open| Arc::ptr_eq(open, &self.pick_id))
+            {
+                *current = None;
+                self.platform.cancel_pick();
+            }
         }
         let capture = lock(&self.state).capture.take();
         drop(capture);
@@ -1066,6 +1101,7 @@ impl ShareLink for DesktopLink {
 /// This app's native capture: the platform, where the system has one.
 pub(super) struct NativeCapturer {
     platform: Arc<dyn CapturePlatform>,
+    picker: Arc<OpenPicker>,
     next_id: AtomicU64,
 }
 
@@ -1073,6 +1109,7 @@ impl NativeCapturer {
     pub(super) fn new(platform: Arc<dyn CapturePlatform>) -> Self {
         Self {
             platform,
+            picker: Arc::default(),
             next_id: AtomicU64::new(1),
         }
     }
@@ -1091,6 +1128,8 @@ impl NativeCapturer {
     }
 
     pub(super) fn cancel_pick(&self) {
+        let mut current = lock(&self.picker);
+        *current = None;
         self.platform.cancel_pick();
     }
 }
@@ -1170,7 +1209,9 @@ impl DesktopState {
         }
         let picked = match request.source.as_deref() {
             Some(id) => chosen(request.surface, id)?,
-            None => pick_within(&capturer.platform, request.surface).await?,
+            None => {
+                pick_within(&capturer.platform, request.surface, &capturer.picker, None).await?
+            }
         };
         // The app locked while the picker was open, which closed it.
         self.require_app_unlocked()?;
@@ -1189,6 +1230,7 @@ impl DesktopState {
         let notices: Arc<dyn ShareLink> = Arc::clone(&link) as Arc<dyn ShareLink>;
         let share = NativeShare::start(
             Arc::clone(&capturer.platform),
+            Arc::clone(&capturer.picker),
             link,
             source,
             quality,

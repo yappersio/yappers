@@ -1,5 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { screenShareMessages as screenShareEn } from "../../i18n/catalogs/en/screenShare";
@@ -103,4 +103,12 @@ describe("ScreenSharePanelView", () => {
     expect(byRole(html, "button", "Ekran\u0131 payla\u015f")).not.toBeNull();
     expect(html).toContain("Aiko Tanaka izleniyor");
   });
+});
+
+it("reads both share controls from the screen publisher even during a camera call", async () => {
+  const { readFileSync } = await vi.importActual<{
+    readFileSync(path: URL, encoding: "utf8"): string }>("node:fs");
+  const source = readFileSync(new URL("./ScreenSharePanelSection.tsx", import.meta.url), "utf8");
+  expect(source).not.toContain("cameraOn()");
+  expect(source.match(/share.phase === "live"/g)).toHaveLength(2);
 });

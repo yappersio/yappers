@@ -104,6 +104,7 @@ export function NativeSourceListView({
         onValueChange={onChange}
         options={sources.map((source) => ({
           value: source.id,
+          disabled: source.minimized,
           label:
             source.surface === "monitor" ? (
               text.screenNumber(source.number ?? 1)
@@ -156,7 +157,7 @@ export function useNativeSources(
 /** The chosen id while the list still has it, else `null`. */
 export function stillListed(sources: readonly NativeSource[] | null, id: string | null): string | null {
   if (id === null || sources === null) return id;
-  return sources.some((source) => source.id === id) ? id : null;
+  return sources.some((source) => source.id === id && !source.minimized) ? id : null;
 }
 
 export interface NativeSourceListProps {

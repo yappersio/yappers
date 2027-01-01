@@ -652,10 +652,11 @@ export function GoLiveDialog({
       );
       if (pending === null) return { ok: false, message: text.noQualityOffered };
       const result = await pending;
-      if (result.ok || result.reason === "busy") {
+      if (result.ok || (result.reason === "busy" && screenPublisher.getState().phase !== "live")) {
         onClose();
         return { ok: true };
       }
+      if (result.reason === "busy") return { ok: false, message: text.shareBusy };
       if (result.reason === "capture_denied") {
         setDenied(true);
         return undefined;

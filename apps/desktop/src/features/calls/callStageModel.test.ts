@@ -469,3 +469,18 @@ describe("a crowded call keeps readable tiles", () => {
     }
   });
 });
+
+it("shows a retryable failure for a lost screen until the viewer stops", () => {
+  const failed = media("1:d:screen", "screen", {
+    phase: "idle", playing: false, ended: { reason: "link_lost", seq: 1 },
+  });
+  expect(screenTileState(failed, true)).toBe("cannot-play");
+  expect(screenTileState(failed, false)).toBe("screen-not-watched");
+});
+
+it("presents the fullscreen tile while its stage hold stays in the parent", async () => {
+  const { readFileSync } = await vi.importActual<{
+    readFileSync(path: URL, encoding: "utf8"): string }>("node:fs");
+  const source = readFileSync(new URL("./CallTile.tsx", import.meta.url), "utf8");
+  expect(source).toMatch(/holdStage\(held\)[\s\S]*return present\(\s*<li className="call-tile"/);
+});

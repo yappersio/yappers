@@ -158,7 +158,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
     for (const key of keys) {
       const state = deps.registry.getState(key);
       if (state.playing) toldFull.delete(key);
-      if (state.ended === null) continue;
+      if (state.ended === null || state.ended.quiet) continue;
       const tag = `${key}:${state.ended.seq}`;
       if (announced.has(tag)) continue;
       announced.add(tag);
@@ -171,16 +171,20 @@ export function createCallMediaRuntime(deps: Dependencies = {
     }
   };
 
-  const applyWants = (selection: SelectionResult, immediate: boolean) => {
+  const applyWants = (selection: SelectionResult, immediate: boolean, retry?: string) => {
     const selected = new Map(selection.wants.map(want => [want.key, want]));
+    const generations = new Map(session?.streams.map(stream =>
+      [mediaKey(stream.sharer, stream.track), stream.info.generation] as const));
     for (const [key, want] of selected) {
       const timer = stops.get(key);
       if (timer !== undefined) { clearTimeout(timer); stops.delete(key); }
       const asked = wanted.get(key);
-      const askKeyNow = askKey(want.ask.encoding, want.ask.maxTemporal, want.ask.maxHeight);
-      if (asked?.askKey === askKeyNow) continue;
+      const generation = generations.get(key) ?? null;
+      const askKeyNow = generation + ":" +
+        askKey(want.ask.encoding, want.ask.maxTemporal, want.ask.maxHeight);
+      if (asked?.askKey === askKeyNow && retry !== key) continue;
       wanted.set(key, { askKey: askKeyNow });
-      void deps.registry.want(key, want.ask).then((result) => {
+      void deps.registry.want(key, want.ask, { generation, retry: retry === key }).then((result) => {
         if (!result.ok && result.reason === "backend" && selection.screen !== null &&
           key === mediaKey(selection.screen.peer, "screen")) {
           const title = watchFailureText(deps.text(), result);
@@ -236,7 +240,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
     }
   };
 
-  const sync = () => {
+  const sync = (retry?: string) => {
     const mine = ++revision;
     const current = session;
     const requestKey = current?.requestKey ?? null;
@@ -279,7 +283,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
     noteCameraAsks(current, new Set(selection.wants
       .filter(want => want.track === "camera")
       .map(want => mediaPeerKey(want.peer))));
-    applyWants(selection, false);
+    applyWants(selection, false, retry);
     snapshot = {
       primary: host === "primary",
       page,
@@ -441,6 +445,10 @@ export function createCallMediaRuntime(deps: Dependencies = {
       if (pinnedKey === null) return;
       pinnedKey = null;
       sync();
+    },
+    retryWatch(key: string) {
+      if (!wanted.has(key) || deps.registry.getState(key).ended === null) return;
+      sync(key);
     },
     setPage(next: number) {
       page = Math.max(0, Math.trunc(next));

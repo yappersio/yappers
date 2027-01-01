@@ -155,14 +155,14 @@ export function cameraTileState(media: StageMedia | undefined, announced: boolea
       case "full":
         return "full";
       case "unsupported_codec":
-      case "decode_failed":
-        return "cannot-play";
       case "link_lost":
-        return media.notice === "reconnecting" ? "reconnecting" : "connecting";
-      case "stream_ended":
-      case "not_live":
       case "unavailable":
       case "blocked":
+      case "app_locked":
+      case "decode_failed":
+        return "cannot-play";
+      case "stream_ended":
+      case "not_live":
         return "camera-off";
       default:
         return "connecting";
@@ -179,23 +179,25 @@ export function cameraTileState(media: StageMedia | undefined, announced: boolea
 
 /** A screen's state: an unwatched share is a Watch card; a watched one is the picture. */
 export function screenTileState(media: StageMedia | undefined, watched: boolean): CallTileState {
-  if (media === undefined) return watched ? "connecting" : "screen-not-watched";
+  if (!watched) return "screen-not-watched";
+  if (media === undefined) return "connecting";
   const ended = media.ended;
   if (ended !== null) {
     switch (ended.reason) {
       case "full":
         return "full";
       case "unsupported_codec":
+      case "link_lost":
+      case "unavailable":
+      case "blocked":
+      case "app_locked":
       case "decode_failed":
         return "cannot-play";
-      case "link_lost":
-        return "reconnecting";
       default:
-        return watched ? "connecting" : "screen-not-watched";
+        return "connecting";
     }
   }
-  if (media.phase === "idle") return watched ? "connecting" : "screen-not-watched";
-  if (!watched) return "screen-not-watched";
+  if (media.phase === "idle") return "connecting";
   if (media.notice === "reconnecting") return "reconnecting";
   if (!media.video) return "paused";
   return media.playing ? "screen-watched" : "connecting";

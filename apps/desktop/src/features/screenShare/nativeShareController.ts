@@ -307,11 +307,13 @@ export function createNativeShareController(
       try {
         await handle.changeSource(source);
       } catch (error) {
+        if (!running(candidate)) return { ok: false, reason: "cancelled" };
         return failed(error);
       }
       if (!running(candidate)) return { ok: false, reason: "cancelled" };
       update({ sourceRevision: (state.sourceRevision ?? 0) + 1 });
       screenShareControl.retarget();
+      screenShareDraw.retarget();
       return { ok: true };
     });
 
@@ -428,11 +430,7 @@ export function nativeShareDependencies(): NativeShareDependencies {
  */
 /** Whether a native start failed in a way the page's capture may not (not a cancel or a refusal). */
 function nativeCannotStart(result: ShareResult): boolean {
-  if (result.ok) return false;
-  return (
-    result.reason === "capture_failed" ||
-    (result.reason === "backend" && result.code === "screen_share_capture_unavailable")
-  );
+  return !result.ok && result.reason === "backend" && result.code === "screen_share_capture_unavailable";
 }
 
 export function createRoutedShareController(
@@ -462,8 +460,7 @@ export function createRoutedShareController(
         notify();
       }
       const result = await chosen.start(request);
-      // A native capture that cannot start on this machine (Windows' own picker) gives way to the
-      // page's capture: the platform's picker opens for the same kind of source.
+      // Only an unavailable capture platform needs the page picker.
       if (chosen === native && request.sourceId !== undefined && nativeCannotStart(result)) {
         const { sourceId: _sourceId, ...rest } = request;
         active = webview;

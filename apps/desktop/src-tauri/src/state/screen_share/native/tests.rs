@@ -284,6 +284,7 @@ async fn started(
 ) -> Arc<NativeShare> {
     NativeShare::start(
         Arc::clone(platform) as Arc<dyn CapturePlatform>,
+        Arc::default(),
         Arc::clone(link) as Arc<dyn ShareLink>,
         source(3_024, 1_964),
         quality,
@@ -345,6 +346,7 @@ async fn a_capture_that_does_not_start_is_refused_and_nothing_runs() {
     let link: Arc<dyn ShareLink> = Arc::new(FakeLink::default());
     let refused = NativeShare::start(
         Arc::clone(&platform) as Arc<dyn CapturePlatform>,
+        Arc::default(),
         link,
         source(1_920, 1_080),
         p1080_30(),
@@ -791,6 +793,7 @@ async fn a_capture_that_starts_after_its_share_closed_is_stopped_at_once() {
     let link: Arc<dyn ShareLink> = Arc::new(FakeLink::default());
     let share = NativeShare::start(
         Arc::clone(&platform) as Arc<dyn CapturePlatform>,
+        Arc::default(),
         link,
         source(1_920, 1_080),
         p1080_30(),
@@ -1115,6 +1118,7 @@ async fn hold_native_share(
     });
     let share = NativeShare::start(
         Arc::clone(platform) as Arc<dyn CapturePlatform>,
+        Arc::default(),
         link,
         source(1_920, 1_080),
         p1080_30(),
@@ -1303,4 +1307,47 @@ fn a_share_queue_near_full_is_under_pressure() {
     assert!(!super::pressured(Some(super::PUSH_ROOM_LOW + 1)));
     assert!(super::pressured(Some(super::PUSH_ROOM_LOW)));
     assert!(super::pressured(Some(0)));
+}
+
+#[tokio::test]
+async fn closing_a_share_cancels_its_open_change() {
+    let platform = Arc::new(FakePlatform::default());
+    let link = Arc::new(FakeLink::default());
+    let share = started(&platform, &link, p1080_30(), false).await;
+    let change = share.change_source(None);
+    let stop = async {
+        while lock(&platform.waiting).is_none() {
+            tokio::task::yield_now().await;
+        }
+        assert!(share.close());
+    };
+    let (result, ()) = timeout(Duration::from_secs(5), async { tokio::join!(change, stop) })
+        .await
+        .expect("the picker closed with the share");
+    assert!(result.is_err());
+    assert_eq!(
+        entries(&platform.log)[1..],
+        ["pick Monitor", "cancel", "stop 1"]
+    );
+}
+
+#[tokio::test]
+async fn closing_an_old_share_leaves_the_next_picker_open() {
+    let platform = Arc::new(FakePlatform::default());
+    let link = Arc::new(FakeLink::default());
+    let old = started(&platform, &link, p1080_30(), false).await;
+    let capture = Arc::clone(&platform) as Arc<dyn CapturePlatform>;
+    let pick = pick_within(&capture, SurfaceDto::Monitor, &old.picker, None);
+    let close = async {
+        while lock(&platform.waiting).is_none() {
+            tokio::task::yield_now().await;
+        }
+        assert!(old.close());
+        assert!(lock(&platform.waiting).is_some());
+        platform.cancel_pick();
+    };
+    let (answer, ()) = timeout(Duration::from_secs(5), async { tokio::join!(pick, close) })
+        .await
+        .expect("the next picker opened");
+    assert!(matches!(answer, Ok(PickOutcome::Cancelled)));
 }

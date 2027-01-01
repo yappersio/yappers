@@ -303,6 +303,19 @@ describe("a live native share", () => {
     expect(controller.getState()).toMatchObject({ phase: "live", changing: false });
   });
 
+  it("treats a rejected change after stop as cancelled", async () => {
+    const { rust, controller } = await live();
+    let reject!: () => void;
+    rust.handle.changeSource.mockImplementationOnce(() => new Promise<undefined>((_, fail) => {
+      reject = () => fail({ code: "screen_share_not_live" });
+    }));
+    const changing = controller.changeSource();
+    await Promise.resolve();
+    rust.events().onEnded("stopped");
+    reject();
+    expect(await changing).toEqual({ ok: false, reason: "cancelled" });
+  });
+
   it("does one change at a time", async () => {
     const { rust, controller } = await live();
     let done!: () => void;
@@ -482,13 +495,26 @@ describe("the routed controller", () => {
     expect(heard).toHaveBeenCalled();
   });
 
-  it("falls back to the page's capture when the native one cannot start on this machine", async () => {
+  it("reports a refused listed source without another picker", async () => {
     const webview = stub();
     const native = stub();
     native.controller.start.mockResolvedValueOnce({
       ok: false,
       reason: "capture_failed",
       name: "NativeCapture",
+    } as never);
+    const routed = createRoutedShareController(webview.controller, native.controller);
+    expect(await routed.start(request({ sourceId: "w:7" }))).toMatchObject({
+      ok: false, reason: "capture_failed",
+    });
+    expect(webview.controller.start).not.toHaveBeenCalled();
+  });
+
+  it("uses the page picker when native capture is unavailable", async () => {
+    const webview = stub();
+    const native = stub();
+    native.controller.start.mockResolvedValueOnce({
+      ok: false, reason: "backend", code: "screen_share_capture_unavailable",
     } as never);
     const routed = createRoutedShareController(webview.controller, native.controller);
     expect(await routed.start(request({ sourceId: "w:7" }))).toEqual({ ok: true });

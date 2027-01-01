@@ -308,14 +308,37 @@ describe("the subscription registry", () => {
     expect(h.subscriptions).toHaveLength(1);
   });
 
-  it("keeps the reason a watch ended for eight seconds, and a stop is no news", async () => {
+  it("reopens a new generation even before the old handle ends", async () => {
+    const h = harness();
+    await h.registry.want(SCREEN, ASK, { generation: "7" });
+    await h.registry.want(SCREEN, ASK, { generation: "8" });
+    await settle();
+    expect(h.subscriptions).toHaveLength(2);
+    expect(h.subscriptions[0]?.stopped).toBe(true);
+  });
+
+  it("holds a refusal across quality changes until one explicit retry", async () => {
+    const h = harness();
+    h.failNext("screen_share_blocked");
+    await h.registry.want(CAMERA, ASK, { generation: "7" });
+    h.advance(8_000);
+    await h.registry.want(CAMERA, { ...ASK, maxHeight: 360 }, { generation: "7" });
+    expect(h.registry.getState(CAMERA).ended?.reason).toBe("unavailable");
+    expect(h.subscriptions).toHaveLength(0);
+    h.failNext(null);
+    await h.registry.want(CAMERA, ASK, { generation: "7", retry: true });
+    await settle();
+    expect(h.subscriptions).toHaveLength(1);
+  });
+
+  it("keeps a failure until retry, and a stop is no news", async () => {
     const h = harness();
     const subscription = await start(h, CAMERA);
     subscription.handlers.onEnded("unavailable");
     await settle();
     expect(h.registry.getState(CAMERA).ended?.reason).toBe("unavailable");
     h.advance(8_000);
-    expect(h.registry.getState(CAMERA).ended).toBeNull();
+    expect(h.registry.getState(CAMERA).ended?.reason).toBe("unavailable");
 
     const next = await start(h, CAMERA);
     next.handlers.onEnded("stopped");

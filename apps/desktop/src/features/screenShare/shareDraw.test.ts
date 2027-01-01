@@ -127,3 +127,25 @@ describe("the sharer's draw overlay", () => {
     expect(drawn).toHaveLength(0);
   });
 });
+
+it("hides on a window and follows the last monitor with the same grant", async () => {
+  const { fake, calls } = host();
+  const widths: number[] = [];
+  fake.showOverlay = async source => {
+    widths.push(source.width);
+    return true;
+  };
+  const draw = createShareDraw(fake);
+  let current = target;
+  draw.handlers(() => current).onDrawers?.([], [{ peer: peer("1"), color: 2 }]);
+  current = { ...target, surface: "window" };
+  draw.retarget();
+  expect(calls.hide).toBe(1);
+  current = { ...target, width: 1440 };
+  draw.retarget();
+  current = { ...target, width: 2560 };
+  draw.retarget();
+  await settle();
+  expect(widths).toEqual([target.width, 2560]);
+  draw.end();
+});

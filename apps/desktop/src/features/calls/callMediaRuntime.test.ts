@@ -267,3 +267,26 @@ it("tells why a screen watch ended once, while the stage shows", async () => {
   expect(f.notify).toHaveBeenCalledTimes(told);
   f.lease.release();
 });
+
+it("asks once per screen generation inside the hidden grace", () => {
+  const f = fixture({ streams: [screen(AIKO)] });
+  f.lease.update({ ...f.session, streams: [] });
+  f.lease.update(f.session);
+  expect(f.wants).toHaveLength(1);
+  f.lease.update({ ...f.session, streams: [screen(AIKO, "2")] });
+  expect(f.wants).toHaveLength(2);
+  f.lease.release();
+});
+
+it("retries a failed screen once per press", () => {
+  const f = fixture({ streams: [screen(AIKO)] });
+  const key = "1:d:screen";
+  f.entries.set(key, { ...state(key, AIKO, "screen"),
+    ended: { peer: AIKO, track: "screen", reason: "unavailable", seq: 1 } });
+  f.lease.update(f.session);
+  expect(f.wants).toHaveLength(1);
+  f.runtime.retryWatch(key);
+  f.runtime.retryWatch(key);
+  expect(f.wants).toHaveLength(2);
+  f.lease.release();
+});

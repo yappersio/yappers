@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { thumbnailBlob } from "./NativeSourceList";
+import { stillListed, thumbnailBlob } from "./NativeSourceList";
 
 // The Go Live picker's thumbnails arrive as PNG data URLs; the app's CSP img-src allows blob: only.
 describe("a native source thumbnail", () => {
@@ -15,4 +15,11 @@ describe("a native source thumbnail", () => {
     expect(thumbnailBlob("data:image/png;base64,***")).toBeNull();
     expect(thumbnailBlob("no comma")).toBeNull();
   });
+});
+
+it("lets a restored window be picked on the next refresh", () => {
+  const source = { surface: "window" as const, id: "w:1", title: "Window", number: null,
+    width: 640, height: 480, minimized: true, thumbnail: null };
+  expect(stillListed([source], source.id)).toBeNull();
+  expect(stillListed([{ ...source, minimized: false }], source.id)).toBe(source.id);
 });

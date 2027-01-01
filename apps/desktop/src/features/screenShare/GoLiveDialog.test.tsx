@@ -492,3 +492,10 @@ describe("submitGoLive", () => {
   });
 });
 
+it("keeps Go Live open with a message when the screen is already live", async () => {
+  const { readFileSync } = await vi.importActual<{
+    readFileSync(path: URL, encoding: "utf8"): string }>("node:fs");
+  const source = readFileSync(new URL("./GoLiveDialog.tsx", import.meta.url), "utf8");
+  expect(source).toContain('result.reason === "busy" && screenPublisher.getState().phase !== "live"');
+  expect(source).toContain('return { ok: false, message: text.shareBusy }');
+});

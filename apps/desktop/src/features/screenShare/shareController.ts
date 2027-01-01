@@ -1058,7 +1058,10 @@ export function createPublisher(
       if (resized) {
         await candidate.handle.update(streamSettings(candidate)).catch(() => undefined);
       }
-      if (track === "screen") screenShareControl.retarget();
+      if (track === "screen") {
+        screenShareControl.retarget();
+        screenShareDraw.retarget();
+      }
       return { ok: true };
     } finally {
       if (candidate.camera && running(candidate) && candidate.track === previousTrack) {

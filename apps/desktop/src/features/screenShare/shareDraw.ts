@@ -37,11 +37,17 @@ export interface ShareDraw {
   handlers(target: () => OverlayTarget): Pick<SharerHandlers, "onDrawers" | "onStroke">;
   /** The share ended, whichever way: requests, grants, the overlay and its timer go. */
   end(): void;
+  retarget(): void;
 }
 
 export function createShareDraw(host: ShareDrawHost): ShareDraw {
   /** Bumped by every share and every end, so a late answer of an old one changes nothing. */
   let epoch = 0;
+  let grantedTarget: (() => OverlayTarget) | null = null;
+  let pending = false;
+  // A show in flight must settle before the next one can move the same window.
+  let moved = false;
+  let hiding: Promise<void> | null = null;
   let overlay: "closed" | "opening" | "open" = "closed";
   let waiting: OverlayStroke[] = [];
   let timer: number | null = null;
@@ -51,12 +57,22 @@ export function createShareDraw(host: ShareDrawHost): ShareDraw {
     timer = null;
   };
 
+  const hide = () => {
+    const hideWindow = () => host.hideOverlay().catch(() => undefined);
+    const task = hiding === null ? hideWindow() : hiding.then(hideWindow);
+    hiding = task;
+    void task.then(() => {
+      if (hiding === task) hiding = null;
+    });
+  };
+
   const close = () => {
+    moved = false;
     clearTimer();
     waiting = [];
     if (overlay !== "closed") {
       overlay = "closed";
-      void host.hideOverlay().catch(() => undefined);
+      hide();
     }
   };
 
@@ -72,26 +88,48 @@ export function createShareDraw(host: ShareDrawHost): ShareDraw {
   };
 
   const open = (target: OverlayTarget) => {
-    if (!host.overlay || overlay !== "closed") return;
+    if (!host.overlay || overlay !== "closed" || target.surface !== "monitor") return;
     overlay = "opening";
-    const asked = epoch;
-    void host.showOverlay(target).then(
-      (shown) => {
-        if (asked !== epoch || overlay !== "opening") {
-          // A hide that ran while the window was still being built found
-          // nothing to close: the late answer closes what it opened.
-          if (shown && overlay === "closed") void host.hideOverlay().catch(() => undefined);
-          return;
-        }
-        overlay = shown ? "open" : "closed";
-      },
-      () => {
-        if (asked === epoch && overlay === "opening") overlay = "closed";
-      },
-    );
+    if (pending) {
+      moved = true;
+      return;
+    }
+    pending = true;
+    const show = () => overlay === "opening" && !moved
+      ? host.showOverlay(target) : Promise.resolve(false);
+    const result = hiding === null ? show() : hiding.then(show);
+    const complete = (shown: boolean) => {
+      pending = false;
+      if (moved && grantedTarget !== null) {
+        moved = false;
+        overlay = "closed";
+        open(grantedTarget());
+        return;
+      }
+      if (overlay !== "opening") {
+        // The window may have been built after the hide.
+        if (shown) hide();
+        return;
+      }
+      overlay = shown ? "open" : "closed";
+      if (!shown) hide();
+    };
+    void result.then(complete, () => complete(false));
   };
 
   return {
+    retarget() {
+      if (grantedTarget === null) return;
+      const target = grantedTarget();
+      if (target.surface !== "monitor") {
+        close();
+        return;
+      }
+      clearTimer();
+      waiting = [];
+      overlay = "closed";
+      open(target);
+    },
     handlers(target) {
       epoch += 1;
       const mine = epoch;
@@ -99,7 +137,8 @@ export function createShareDraw(host: ShareDrawHost): ShareDraw {
         onDrawers: (requests: StreamPeer[], drawing: Drawer[]) => {
           if (mine !== epoch) return;
           draws.sharerDrawers(requests, drawing);
-          if (drawing.length > 0) open(target());
+          grantedTarget = drawing.length > 0 ? target : null;
+          if (grantedTarget !== null) open(target());
           else close();
         },
         onStroke: (stroke: DrawnStroke) => {
@@ -117,6 +156,7 @@ export function createShareDraw(host: ShareDrawHost): ShareDraw {
     },
     end() {
       epoch += 1;
+      grantedTarget = null;
       close();
       draws.sharerEnded();
     },

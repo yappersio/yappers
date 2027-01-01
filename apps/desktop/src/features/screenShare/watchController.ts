@@ -35,7 +35,7 @@
 //     again would. Each freeze, request, decoder failure and new watch is counted into the 10 s
 //     `media: stats` line, and a freeze's start and end are written as they happen.
 //   - A notice ("Reconnecting" / "Catching up") stays at least `NOTICE_MIN_MS` and goes at the
-//     next keyframe after that, or at `NOTICE_MAX_MS`. Why a watch ended stays `ENDED_LINGER_MS`;
+//     next keyframe after that, or at `NOTICE_MAX_MS`. A normal ending stays `ENDED_LINGER_MS`;
 //     a stop by the person and a call that ended are no news and leave it `null`.
 //   - Every subscribe sends this device's decoders and its highest H.264 level.
 
@@ -106,6 +106,8 @@ export interface MediaEnded {
   seq: number;
   /** View-only: a normal ending closes its stage while its existing notice can linger. */
   showStage?: boolean;
+  /** The watch never began, and whoever asked already had the answer: no second notice. */
+  quiet?: boolean;
 }
 
 /** One subscription's state, as `useSyncExternalStore` reads it. */
@@ -155,7 +157,7 @@ export type MediaWantResult =
 
 export interface MediaRegistry {
   /** Asks one entry for an encoding, or stops it with `null`. */
-  want(key: string, ask: MediaAsk | null, options?: { generation?: string | null }): Promise<MediaWantResult>;
+  want(key: string, ask: MediaAsk | null, options?: { generation?: string | null; retry?: boolean }): Promise<MediaWantResult>;
   /** A peer's and track's key: `peerKey` plus the track. */
   getState(key: string): MediaEntryState;
   /** Every entry's state, for the badges and the notice desk. */
@@ -226,7 +228,7 @@ export const FIRST_PICTURE_TIMEOUT_MS = 10_000;
 export const NOTICE_MIN_MS = 1_500;
 /** How long a notice stays at most while frames arrive. */
 export const NOTICE_MAX_MS = 4_000;
-/** How long a reason a watch ended by stays in the state. */
+/** How long a normal ending stays in the state. */
 export const ENDED_LINGER_MS = 8_000;
 /** The normal ended view is brief; the restart listener remains separately alive. */
 export const ENDED_STAGE_LINGER_MS = 1_500;
@@ -336,6 +338,7 @@ interface Entry {
   auto: boolean;
   healthy: boolean;
   call: string | null;
+  announced: string | null;
   generation: string | null;
   /** A screen that ended may start again within the minute. */
   restart: { until: number; at: number | null; timer: number | null } | null;
@@ -952,7 +955,7 @@ export function createMediaRegistry(
     },
   });
 
-  function finish(entry: Entry, reason: MediaEndedReason) {
+  function finish(entry: Entry, reason: MediaEndedReason, quiet = false) {
     const peer = entry.state.peer;
     if (peer === null) {
       update(entry, idle(entry.state.key, null, entry.state.track));
@@ -969,11 +972,11 @@ export function createMediaRegistry(
           update(entry, { ended: { ...ended, showStage: false } });
         }
       }, ENDED_STAGE_LINGER_MS);
+      entry.endedTimer = dependencies.setTimeout(() => {
+        entry.endedTimer = null;
+        if (entry.state.ended?.seq === seq) update(entry, { ended: null });
+      }, ENDED_LINGER_MS);
     }
-    entry.endedTimer = dependencies.setTimeout(() => {
-      entry.endedTimer = null;
-      if (entry.state.ended?.seq === endedSeq) update(entry, { ended: null });
-    }, ENDED_LINGER_MS);
     update(entry, {
       ...idle(entry.state.key, peer, entry.state.track),
       ended: {
@@ -981,6 +984,7 @@ export function createMediaRegistry(
         track: entry.state.track,
         reason,
         seq: endedSeq,
+        ...(quiet ? { quiet } : {}),
       },
     });
   }
@@ -1018,7 +1022,6 @@ export function createMediaRegistry(
       };
     }
     finish(entry, reason);
-    if (reason === "full") entry.endedTimer = clearTimer(entry.endedTimer);
   }
 
   const wait = (entry: Entry, ms: number) => new Promise<void>((resolve) => {
@@ -1129,7 +1132,7 @@ export function createMediaRegistry(
         continue;
       }
       if (auto) finish(entry, "link_lost");
-      else update(entry, idle(entry.state.key, entry.state.peer, entry.state.track));
+      else finish(entry, "unavailable", true);
       return { ok: false, reason: "backend", code: opened.code };
     }
   };
@@ -1201,6 +1204,7 @@ export function createMediaRegistry(
       auto: false,
       healthy: false,
       call: null,
+      announced: null,
       generation: null,
       restart: null,
       stats: newStats(dependencies.now()),
@@ -1216,10 +1220,12 @@ export function createMediaRegistry(
     return entry;
   };
 
-  const stopEntry = async (entry: Entry) => {
+  const stopEntry = (entry: Entry) => {
     entry.attempt += 1;
     entry.fullDelay = null;
     entry.wanted = false;
+    entry.announced = null;
+    entry.generation = null;
     entry.ask = null;
     clearHidden(entry);
     clearRetry(entry);
@@ -1250,11 +1256,23 @@ export function createMediaRegistry(
       return () => void listeners.delete(listener);
     },
     async want(key, ask, options) {
-      void options;
       refreshWindowVisibility();
       const entry = entryFor(key);
       if (ask === null) {
-        await stopEntry(entry);
+        stopEntry(entry);
+        return { ok: true };
+      }
+      const generation = options?.generation;
+      if (generation != null && generation !== entry.announced) {
+        if (entry.announced !== null && entry.wanted) stopEntry(entry);
+        entry.announced = generation;
+        entry.generation = generation;
+      }
+      const ended = entry.state.ended;
+      // A size change is not a request to retry a failed generation.
+      if (generation != null && ended && ended.reason !== "stream_ended" &&
+        ended.reason !== "not_live" && !options?.retry) {
+        entry.ask = { ...ask };
         return { ok: true };
       }
       const same = entry.wanted && entry.ask !== null &&
@@ -1276,6 +1294,7 @@ export function createMediaRegistry(
       }
       clearEnded(entry);
       clearRetry(entry);
+      if (options?.retry) update(entry, { ended: null });
       entry.fullDelay = null;
       // A screen that ended and comes back within the minute is watched again, spread out.
       if (entry.restart !== null) {
@@ -1340,10 +1359,11 @@ export function createMediaRegistry(
       if (handle === null) return;
       await handle.releaseControl();
     },
-    async stopAll() {
-      await Promise.all([...entries.values()].map(stopEntry));
+    stopAll() {
+      for (const entry of [...entries.values()]) stopEntry(entry);
       unwatchWindowNow();
       notify();
+      return Promise.resolve();
     },
   };
 }

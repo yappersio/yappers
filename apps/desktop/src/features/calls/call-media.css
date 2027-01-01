@@ -653,7 +653,8 @@
     font:var(--hub-type-caption);
   }
   /* The floating bar owns the bottom strip: the big picture's name sits above it. */
-  .call-expansion[data-size="large"] .call-one-grid > .call-tile[data-size="big"] > .call-tile-label {
+  .call-expansion[data-size="large"] .call-one-grid > .call-tile[data-size="big"] > .call-tile-label,
+  .call-expansion[data-size="large"] .call-one-grid > .call-tile[data-size="big"] > .call-tile-bar {
     inset-block-end:calc(58px + 3 * var(--hub-space-2));
   }
   .call-expansion[data-size="large"] .hub-scope-call-stage.hub-part-bar[data-mobile] {

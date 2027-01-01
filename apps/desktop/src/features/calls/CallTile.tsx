@@ -186,7 +186,7 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
   const text = messages.screenShare;
   const voice = messages.voice;
   const screenWatched = tile.state === "screen-watched";
-  const { fullscreen, toggle } = useFullscreenStage(screenWatched && tile.focused);
+  const { fullscreen, toggle, present } = useFullscreenStage(screenWatched && tile.focused);
   const [pulse, setPulse] = useState(() => tile.kind === "screen" && !opened.has(tile.id));
   // A screen that opened on its own counts as seen: a later card for it does not pulse.
   useEffect(() => {
@@ -251,8 +251,9 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
   })();
   const name = tile.kind === "screen" && tile.state !== "own-screen"
     ? voice.screenOf(tile.name) : tile.name;
+  const failedKey = tile.state === "cannot-play" ? tile.key : null;
   const spinner = tile.state === "connecting" || tile.state === "reconnecting";
-  return (
+  return present(
     <li className="call-tile" data-kind={tile.kind} data-state={tile.state}
       data-local={tile.peer === null ? "" : undefined}
       data-size={size}
@@ -270,6 +271,19 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
       {control.layer}
       {control.banner}
       {spinner && <span className="call-tile-spinner"><HubSpinner size={24} /></span>}
+      {failedKey !== null && (
+        <div className="call-tile-watch">
+          <HubButton size="sm" onClick={() => callMediaRuntime.retryWatch(failedKey)}>
+            {messages.common.retry}
+          </HubButton>
+          {tile.screen && (
+            <HubButton size="sm" onClick={() => {
+              if (onStopWatching !== undefined) onStopWatching();
+              else void callMediaRuntime.stopScreen();
+            }}>{text.stopWatching}</HubButton>
+          )}
+        </div>
+      )}
       {tile.state === "full" && (
         <span className="call-tile-note" data-part="full-note" role="status">
           {voice.streamerFull}
@@ -333,7 +347,7 @@ export function CallTileView({ tile, onPin, size, onStopWatching }: {
         </div>
       )}
       {(tile.state === "live" || tile.state === "paused" || tile.state === "full" ||
-        tile.state === "camera-off" || tile.state === "cannot-play") &&
+        tile.state === "camera-off") &&
         tile.peer !== null && (
         <button type="button" className="call-tile-pin" data-call-part="pin"
           aria-pressed={tile.pinned}

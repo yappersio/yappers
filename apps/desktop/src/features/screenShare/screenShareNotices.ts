@@ -143,7 +143,7 @@ export function createNoticeDesk(dependencies: NoticeDeskDependencies): NoticeDe
         if (notice !== null) raise(notice);
       }
       for (const entry of entries) {
-        if (entry.ended === null) continue;
+        if (entry.ended === null || entry.ended.quiet) continue;
         if (lastWatchEnded.get(entry.key) === entry.ended.seq) continue;
         lastWatchEnded.set(entry.key, entry.ended.seq);
         if (entry.ended.reason === "app_locked" || !dependencies.stageShown()) {
