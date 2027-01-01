@@ -40,6 +40,7 @@ export const NO_CONTROL: ViewerControl = {
 
 /** A status the bridge sends for one watcher. */
 export type ViewerControlStatus =
+  | { status: "released" }
   | { status: "available" }
   | { status: "unavailable" }
   | { status: "granted"; allowShortcuts: boolean }
@@ -57,9 +58,9 @@ export function controlAnswered(
 ): ViewerControl {
   switch (update.status) {
     case "available":
-      return current.own === "idle"
-        ? { ...current, controller: null, answer: "none", availability: "ready" }
-        : current;
+      return current.own === "controlling"
+        ? current
+        : { ...current, controller: null, answer: "none", availability: "ready" };
     case "unavailable":
       return {
         ...current,
@@ -75,15 +76,27 @@ export function controlAnswered(
       return {
         ...current,
         own: "controlling",
+        controller: null,
         answer: "none",
         allowShortcuts: update.allowShortcuts,
       };
     case "declined":
       return { ...current, own: "idle", answer: "declined", restUntil: now + restMs };
-    case "revoked":
+    case "released":
       return {
         ...current,
         own: "idle",
+        controller: current.own === "controlling" ? null : current.controller,
+        allowShortcuts: false,
+        answer: "none",
+        restUntil: now + restMs,
+      };
+    case "revoked":
+      if (current.own === "asked") return { ...current, controller: null };
+      return {
+        ...current,
+        own: "idle",
+        controller: null,
         answer: current.own === "controlling" ? "revoked" : current.answer,
         restUntil: now + restMs,
       };
@@ -217,12 +230,15 @@ export class ControlBatcher {
   private pending: ControlInputEvent[] = [];
   private move: ControlInputEvent | null = null;
   private characters = 0;
+  private wheelPixels = 0;
+  private ticks = 0;
+  private nextWheel = 0;
   private heldKeys = new Set<number>();
   private heldButtons = new Set<number>();
   private last = { x: 0, y: 0 };
 
   get empty(): boolean {
-    return this.pending.length === 0 && this.move === null;
+    return this.pending.length === 0 && this.move === null && this.ticks === 0;
   }
 
   /** Whether this layer sent `code` down and not up yet. */
@@ -252,9 +268,19 @@ export class ControlBatcher {
     this.button(false, code, this.last.x, this.last.y);
   }
 
-  wheel(delta: number): void {
-    // The tick count travels in x; the sharer checks the window at its own last pointer point.
-    this.pending.push(event(CONTROL_EVENT_KIND.wheel, { x: delta }));
+  scroll(deltaY: number, mode: number): void {
+    if (deltaY === 0) return;
+    if (deltaY * this.wheelPixels < 0) this.wheelPixels = 0;
+    // One page is one notch. Keep the three injected ticks of a mouse notch.
+    const pixels = mode === 1 ? deltaY * (100 / 3) : deltaY;
+    this.wheelPixels += mode === 2 ? Math.sign(deltaY) * 100 : pixels;
+    const notches = Math.trunc(this.wheelPixels / 100);
+    this.wheelPixels -= notches * 100;
+    this.wheel(-3 * notches);
+  }
+
+  wheel(ticks: number): void {
+    this.ticks += ticks;
   }
 
   key(down: boolean, code: number, modifiers: number): void {
@@ -298,11 +324,17 @@ export class ControlBatcher {
    * a release ends it: the sharer takes nothing after one in the same batch, as the click may have
    * changed the window the rest would meet.
    */
-  take(): ControlInputEvent[] {
+  take(now = performance.now()): ControlInputEvent[] {
     const batch: ControlInputEvent[] = [];
     if (this.move !== null) {
       batch.push(this.move);
       this.move = null;
+    }
+    if (this.ticks !== 0 && now >= this.nextWheel) {
+      const x = Math.max(-10, Math.min(10, this.ticks));
+      batch.push(event(CONTROL_EVENT_KIND.wheel, { x }));
+      this.ticks -= x;
+      this.nextWheel = now + 100;
     }
     while (batch.length < CONTROL_BATCH_MAX_EVENTS && this.pending.length > 0) {
       const next = this.pending.shift();
@@ -318,6 +350,9 @@ export class ControlBatcher {
 
   clear(): void {
     this.pending = [];
+    this.ticks = 0;
+    this.wheelPixels = 0;
+    this.nextWheel = 0;
     this.move = null;
     this.characters = 0;
     this.heldKeys.clear();
@@ -346,27 +381,48 @@ export class EscapeTwice {
 /** A touch's gesture: a tap is a click, a long press a right click, two fingers scroll. */
 export class TouchGesture {
   private start: { x: number; y: number; at: number; id: number } | null = null;
-  private second: number | null = null;
+  private positions = new Map<number, number>();
+  private travel = 0;
 
-  pointerDown(id: number, x: number, y: number, now: number): void {
-    if (this.start === null) this.start = { x, y, at: now, id };
-    else if (this.second === null && id !== this.start.id) this.second = id;
+  pointerDown(id: number, x: number, y: number, now: number, frameY = y): void {
+    if (this.positions.has(id)) return;
+    this.start = this.positions.size === 0 ? { x, y, at: now, id } : null;
+    this.positions.set(id, frameY);
+  }
+
+  move(id: number, frameY: number): number {
+    const previous = this.positions.get(id);
+    if (previous === undefined) return 0;
+    this.positions.set(id, frameY);
+    if (!this.twoFingers) return 0;
+    this.travel += (previous - frameY) / 2;
+    const ticks = Math.trunc(this.travel / 2_000);
+    this.travel -= ticks * 2_000;
+    return ticks || 0;
+  }
+
+  has(id: number): boolean {
+    return this.positions.has(id);
+  }
+
+  cancel(id: number): void {
+    this.positions.delete(id);
+    if (this.positions.size === 0) {
+      this.start = null;
+      this.travel = 0;
+    }
   }
 
   /** What a lifted pointer means; `null` while a finger remains or a gesture scrolled. */
   pointerUp(id: number, x: number, y: number, now: number): { kind: "click" } | { kind: "rightClick" } | null {
-    if (this.second !== null) {
-      this.second = null;
-      return null;
-    }
     const start = this.start;
+    this.cancel(id);
     if (start === null || start.id !== id) return null;
-    this.start = null;
     if (Math.hypot(x - start.x, y - start.y) > 12) return null;
     return now - start.at >= 500 ? { kind: "rightClick" } : { kind: "click" };
   }
 
   get twoFingers(): boolean {
-    return this.second !== null;
+    return this.positions.size === 2;
   }
 }

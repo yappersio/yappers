@@ -57,6 +57,23 @@ describe("where a pointer lands on the shared frame", () => {
 });
 
 describe("a stroke's batches", () => {
+  it("joins long strokes across flushes and wraps the id without using zero", () => {
+    const batcher = new StrokeBatcher(4_294_967_295);
+    for (let i = 0; i < 1_023; i += 1) batcher.add([i, i]);
+    const first = batcher.take();
+    for (let i = 1_023; i < 2_500; i += 1) batcher.add([i, i]);
+    batcher.end();
+    const batches = first.concat(batcher.take());
+    expect(batches.filter((batch) => batch.end).map((batch) => batch.stroke)).toEqual([4_294_967_295, 1, 2]);
+    for (const [stroke, start] of [[4_294_967_295, 0], [1, 1_022], [2, 2_044]] as const) {
+      const points = batches.filter((batch) => batch.stroke === stroke).flatMap((batch) => batch.points);
+      expect(points.length / 2).toBeLessThanOrEqual(1_024);
+      expect(points[0]).toBe(start);
+    }
+    expect(batches.at(-1)?.points.at(-1)).toBe(2_499);
+    expect(batcher.nextStroke).toBe(3);
+  });
+
   it("cuts a long stroke into bounded batches and marks the last one", () => {
     const batcher = new StrokeBatcher(9);
     for (let index = 0; index < DRAW_BATCH_MAX_POINTS + 10; index += 1) batcher.add([index, index]);

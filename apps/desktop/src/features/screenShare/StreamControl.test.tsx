@@ -2,7 +2,7 @@ import type { KeyboardEvent, ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
-import { ControlTextArea } from "./StreamControl";
+import { ControlTextArea, focusControlLayer } from "./StreamControl";
 
 function textArea(phone: boolean): string {
   return renderToStaticMarkup(
@@ -18,6 +18,18 @@ function textArea(phone: boolean): string {
 }
 
 describe("the controller's text field", () => {
+  it("focuses the touch layer without opening or dismissing the keyboard", () => {
+    const input = { focus: vi.fn() } as unknown as HTMLTextAreaElement;
+    const ownerDocument = { activeElement: null as Element | null };
+    const layer = { focus: vi.fn(), ownerDocument } as unknown as HTMLElement;
+    focusControlLayer(layer, input, true);
+    expect(layer.focus).toHaveBeenCalledOnce();
+    expect(input.focus).not.toHaveBeenCalled();
+    ownerDocument.activeElement = input;
+    focusControlLayer(layer, input, true);
+    expect(layer.focus).toHaveBeenCalledOnce();
+  });
+
   it("never takes focus on its own", () => {
     // autofocus would pull the first keystrokes of the page into a grant the
     // person has only just accepted; focus must follow an explicit click.

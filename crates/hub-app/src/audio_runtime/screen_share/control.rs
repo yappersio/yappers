@@ -1436,18 +1436,15 @@ impl ControlAsk {
                     }
                     ControlStatus::Granted { allow_shortcuts }
                 }
-                controller => {
-                    // Another viewer controls now: this one's request never
-                    // stood, and it rests before asking again.
-                    if matches!(self.state, AskState::Asked { .. }) {
-                        self.state = AskState::Idle {
-                            rest_until: Some(now + ASK_AGAIN_AFTER),
-                        };
-                    }
-                    ControlStatus::Activity { controller }
-                }
+                // The sharer still holds this viewer's pending request.
+                controller => ControlStatus::Activity {
+                    controller: controller.filter(|peer| *peer != local),
+                },
             },
             ControlPermission::REVOKED => {
+                if matches!(self.state, AskState::Asked { .. }) {
+                    return ControlStatus::Activity { controller: None };
+                }
                 let was_controlling = matches!(self.state, AskState::Controlling { .. });
                 self.state = AskState::Idle {
                     rest_until: Some(now + ASK_AGAIN_AFTER),
@@ -3037,6 +3034,10 @@ mod tests {
         );
         assert!(ask.release());
         assert!(!ask.controlling());
+        assert_eq!(
+            ask.answered(granted.clone(), local, now),
+            ControlStatus::Activity { controller: None }
+        );
         let revoked = ControlPermission {
             state: ControlPermission::REVOKED,
             ..granted
@@ -3048,7 +3049,7 @@ mod tests {
     }
 
     #[test]
-    fn another_viewers_grant_is_activity_never_this_viewers() {
+    fn another_grant_keeps_the_request_open() {
         let now = Instant::now();
         let local = peer(1);
         let other = peer(2);
@@ -3062,15 +3063,44 @@ mod tests {
             ext: permission_ext(Some(1)),
         };
         assert_eq!(
-            ask.answered(permission, local, now),
+            ask.answered(permission.clone(), local, now),
             ControlStatus::Activity {
                 controller: Some(other)
             }
         );
-        assert!(!ask.controlling());
+        assert!(ask.wants_publisher());
+        let mut timeout = ask.clone();
+        assert_eq!(timeout.tick(now + ASK_WAIT), Some(ControlStatus::Expired));
+        for (state, expected) in [
+            (ControlPermission::DECLINED, ControlStatus::Declined),
+            (ControlPermission::EXPIRED, ControlStatus::Expired),
+        ] {
+            let mut waiting = ask.clone();
+            let mut refusal = permission.clone();
+            refusal.state = state;
+            refusal.controller = None;
+            assert_eq!(waiting.answered(refusal, local, now), expected);
+            assert!(!waiting.wants_publisher());
+        }
+        let mut answer = permission;
+        answer.controller = None;
+        answer.state = ControlPermission::AVAILABLE;
         assert_eq!(
-            ask.ask(now + Duration::from_secs(5)),
-            Err(ScreenShareError::ControlTooSoon)
+            ask.answered(answer.clone(), local, now),
+            ControlStatus::Available
+        );
+        answer.state = ControlPermission::REVOKED;
+        assert_eq!(
+            ask.answered(answer.clone(), local, now),
+            ControlStatus::Activity { controller: None }
+        );
+        answer.state = ControlPermission::GRANTED;
+        answer.controller = Some(local);
+        assert_eq!(
+            ask.answered(answer, local, now),
+            ControlStatus::Granted {
+                allow_shortcuts: false
+            }
         );
     }
 
@@ -3921,9 +3951,7 @@ mod tests {
         };
         assert_eq!(
             ask.answered(granted.clone(), local, now),
-            ControlStatus::Activity {
-                controller: Some(local)
-            }
+            ControlStatus::Activity { controller: None }
         );
         assert!(!ask.controlling());
         assert!(ask.batch(&[event(ControlEvent::MOVE)], now).is_none());

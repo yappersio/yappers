@@ -15,6 +15,7 @@ import {
   DRAW_FLUSH_MS,
   DRAW_WIDTH,
   StrokeBatcher,
+  StrokeQueue,
   addBatch,
   containRect,
   drawButton,
@@ -140,10 +141,23 @@ export function useStreamDraw(mediaKey: string | null, active: boolean): {
     // `schedule` reads refs only.
   }, [key]);
 
+  const queue = useRef<StrokeQueue | null>(null);
+  useEffect(() => {
+    if (key === null || draw.status !== "drawing") return;
+    const strokes = new StrokeQueue((batch) => mediaRegistry.sendStroke(key, batch));
+    queue.current = strokes;
+    return () => {
+      strokes.clear();
+      queue.current = null;
+    };
+  }, [key, draw.status]);
+
   const flush = () => {
     const current = pointer.current;
     if (current === null || key === null) return;
-    for (const batch of current.batcher.take()) mediaRegistry.sendStroke(key, batch);
+    queue.current?.push(current.batcher.take());
+    // A stroke cut off without its end must not lend its id to the next one.
+    nextStroke.current = current.batcher.nextStroke;
   };
 
   const finish = (target: HTMLCanvasElement | null) => {
@@ -152,7 +166,8 @@ export function useStreamDraw(mediaKey: string | null, active: boolean): {
     pointer.current = null;
     window.clearInterval(current.timer);
     current.batcher.end();
-    if (key !== null) for (const batch of current.batcher.take()) mediaRegistry.sendStroke(key, batch);
+    queue.current?.push(current.batcher.take());
+    nextStroke.current = current.batcher.nextStroke;
     if (target !== null && target.hasPointerCapture(current.id)) target.releasePointerCapture(current.id);
   };
 
@@ -208,7 +223,7 @@ export function useStreamDraw(mediaKey: string | null, active: boolean): {
         event.stopPropagation();
         event.currentTarget.setPointerCapture(event.pointerId);
         const batcher = new StrokeBatcher(nextStroke.current);
-        nextStroke.current = (nextStroke.current % 4_294_967_295) + 1;
+        nextStroke.current = batcher.nextStroke;
         pointer.current = { id: event.pointerId, batcher, timer: window.setInterval(flush, DRAW_FLUSH_MS) };
         addPoint(event.currentTarget, event.clientX, event.clientY);
       }}

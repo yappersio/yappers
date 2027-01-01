@@ -22,6 +22,29 @@ import {
 const peer = (id: string) => ({ accountId: id, deviceId: id });
 
 describe("the control button", () => {
+  it("releases immediately and ignores a late grant", () => {
+    const released = controlAnswered(
+      { ...NO_CONTROL, own: "controlling", controller: peer("a"), allowShortcuts: true },
+      { status: "released" }, 5, 10,
+    );
+    expect(released).toEqual({ ...NO_CONTROL, restUntil: 15 });
+    expect(controlAnswered(released, { status: "granted", allowShortcuts: true }, 6, 10)).toEqual(released);
+  });
+
+  it("keeps a competing request and tracks the current controller independently", () => {
+    const asked = controlAnswered({ ...NO_CONTROL, own: "asked" },
+      { status: "activity", controller: peer("b") }, 0, 10);
+    expect(asked.own).toBe("asked");
+    for (const status of ["declined", "expired"] as const) {
+      expect(controlAnswered(asked, { status }, 1, 10)).toMatchObject({ own: "idle", controller: peer("b") });
+    }
+    for (const status of ["available", "revoked"] as const) {
+      expect(controlAnswered(asked, { status }, 1, 10)).toMatchObject({ own: "asked", controller: null });
+    }
+    expect(controlAnswered(asked, { status: "granted", allowShortcuts: false }, 1, 10))
+      .toMatchObject({ own: "controlling", controller: null });
+  });
+
   it("asks, waits, controls and hides where the share cannot be controlled", () => {
     const available: ViewerControl = { ...NO_CONTROL, availability: "ready" };
     expect(controlButton(available, 0)).toEqual({ kind: "ask", disabled: false });
@@ -217,4 +240,55 @@ describe("the controller's batcher", () => {
     expect(touch.twoFingers).toBe(true);
     expect(touch.pointerUp(4, 20, 20, 100)).toBeNull();
   });
+  it("accepts twelve CSS pixels of travel for taps and holds", () => {
+    const touch = new TouchGesture();
+    for (const duration of [100, 600]) {
+      touch.pointerDown(1, 20, 30, 0, 30_000);
+      expect(touch.pointerUp(1, 32, 30, duration)?.kind).toBe(duration === 100 ? "click" : "rightClick");
+      touch.pointerDown(1, 20, 30, 0);
+      expect(touch.pointerUp(1, 33, 30, duration)).toBeNull();
+    }
+  });
+
+  it("recovers after either lift order and cancellation without a stray click", () => {
+    const touch = new TouchGesture();
+    for (const first of [1, 2]) {
+      touch.pointerDown(1, 10, 10, 0);
+      touch.pointerDown(2, 10, 10, 0);
+      expect(touch.pointerUp(first, 10, 10, 100)).toBeNull();
+      expect(touch.pointerUp(3 - first, 10, 10, 100)).toBeNull();
+      touch.pointerDown(3, 10, 10, 0);
+      touch.cancel(3);
+      touch.pointerDown(4, 10, 10, 0);
+      expect(touch.pointerUp(4, 10, 10, 100)).toEqual({ kind: "click" });
+    }
+  });
+
+  it("averages slow travel at different finger heights", () => {
+    const touch = new TouchGesture();
+    touch.pointerDown(1, 0, 10, 0, 10_000);
+    touch.pointerDown(2, 0, 90, 0, 50_000);
+    for (const step of [1, 2, 3, 4]) {
+      expect(touch.move(1, 10_000 - step * 500)).toBe(0);
+      expect(touch.move(2, 50_000 - step * 500)).toBe(step === 4 ? 1 : 0);
+    }
+  });
+});
+
+it("paces merged wheel ticks and keeps keys moving", () => {
+  const batch = new ControlBatcher();
+  batch.scroll(90, 0);
+  batch.scroll(0, 0);
+  batch.scroll(-10, 0);
+  expect(batch.take(0)).toEqual([]);
+  batch.scroll(-90, 0);
+  batch.scroll(-3, 1);
+  expect(batch.take(0)).toMatchObject([{ kind: CONTROL_EVENT_KIND.wheel, x: 6 }]);
+  batch.scroll(1, 2);
+  batch.key(true, CONTROL_KEY.enter, 0);
+  expect(batch.take(99)).toMatchObject([{ kind: CONTROL_EVENT_KIND.keyDown }]);
+  expect(batch.take(100)).toMatchObject([{ x: -3 }]);
+  batch.scroll(400, 0);
+  expect(batch.take(200)).toMatchObject([{ x: -10 }]);
+  expect(batch.take(300)).toMatchObject([{ x: -2 }]);
 });

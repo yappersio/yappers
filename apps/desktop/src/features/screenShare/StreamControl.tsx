@@ -55,6 +55,11 @@ function frameBox(canvas: HTMLElement, mediaKey: string): { left: number; top: n
   };
 }
 
+export function focusControlLayer(layer: HTMLElement, input: HTMLTextAreaElement | null, touch: boolean): void {
+  if (!touch) input?.focus();
+  else if (layer.ownerDocument.activeElement !== input) layer.focus();
+}
+
 /**
  * The control button and the capturing layer of the watched screen `mediaKey`; both `null` while
  * the tile is not the focused watched screen. `banner` names who controls now, for every viewer.
@@ -75,7 +80,6 @@ export function useStreamControl(
   const escapes = useRef(new EscapeTwice());
   const touch = useRef(new TouchGesture());
   const pointers = useRef(new Map<number, number>());
-  const lastTouchY = useRef(0);
   const controlling = control.own === "controlling" && key !== null;
 
   // A no, an expiry or a revoke is told once.
@@ -105,6 +109,7 @@ export function useStreamControl(
   const stop = useCallback(() => {
     if (key === null) return;
     batch.current.clear();
+    controls.answered(key, { status: "released" });
     mediaRegistry.releaseControl(key).catch(() => undefined);
   }, [key]);
 
@@ -120,6 +125,8 @@ export function useStreamControl(
     return () => {
       if (timer.current !== null) window.clearInterval(timer.current);
       timer.current = null;
+      touch.current = new TouchGesture();
+      pointers.current.clear();
       send();
     };
   }, [controlling, send]);
@@ -132,6 +139,7 @@ export function useStreamControl(
   if (key === null) return { button: null, layer: null, banner: null, controlling: false };
 
   const state = controlButton(control, now);
+  const phone = isMobileRuntime();
   const button = state.kind === "hidden" ? null : state.kind === "ask" ? (
     <HubIconButton size="sm" data-call-part="control" disabled={state.disabled}
       label={text.controlRequest} icon={<MousePointer2 size={16} />}
@@ -143,24 +151,27 @@ export function useStreamControl(
     <HubIconButton size="sm" data-call-part="control" label={text.controlAsked} disabled
       icon={<MousePointerClick size={16} />} onClick={() => undefined} />
   ) : (
-    <HubIconButton size="sm" data-call-part="control-stop" label={text.controlStop}
-      pressed icon={<Hand size={16} />} onClick={stop} />
+    <>
+      <HubIconButton size="sm" data-call-part="control-stop" label={text.controlStop}
+        pressed icon={<Hand size={16} />} onClick={stop} />
+      {phone && (
+        <HubIconButton size="sm" data-call-part="control-keyboard" label={text.controlKeyboard}
+          icon={<Keyboard size={16} />} onClick={() => inputRef.current?.focus()} />
+      )}
+    </>
   );
 
-  const phone = isMobileRuntime();
   const layer = controlling ? (
     <div ref={layerRef} className="call-tile-control" data-part="control-layer" tabIndex={0}
       aria-label={text.controlLayer}
       onPointerDown={(event) => {
         event.preventDefault();
-        inputRef.current?.focus();
+        focusControlLayer(event.currentTarget, inputRef.current, phone || event.pointerType === "touch");
         event.currentTarget.setPointerCapture(event.pointerId);
         const box = frameBox(event.currentTarget, key);
         const point = controlPoint(event.clientX, event.clientY, box);
         if (event.pointerType === "touch") {
-          pointers.current.set(event.pointerId, event.button);
-          lastTouchY.current = point.y;
-          touch.current.pointerDown(event.pointerId, point.x, point.y, performance.now());
+          touch.current.pointerDown(event.pointerId, event.clientX, event.clientY, performance.now(), point.y);
           return;
         }
         batch.current.moveTo(point.x, point.y, controlModifiers(event));
@@ -172,14 +183,8 @@ export function useStreamControl(
         const box = frameBox(event.currentTarget, key);
         const point = controlPoint(event.clientX, event.clientY, box);
         if (event.pointerType === "touch") {
-          if (pointers.current.size === 2) {
-            // Two fingers: scroll by their vertical travel, a tick per 2,000 normalised units.
-            const ticks = Math.trunc((lastTouchY.current - point.y) / 2_000);
-            if (ticks !== 0) {
-              batch.current.wheel(ticks);
-              lastTouchY.current = point.y;
-            }
-          }
+          const ticks = touch.current.move(event.pointerId, point.y);
+          if (ticks !== 0) batch.current.wheel(ticks);
           return;
         }
         batch.current.moveTo(point.x, point.y, controlModifiers(event));
@@ -188,8 +193,7 @@ export function useStreamControl(
         const box = frameBox(event.currentTarget, key);
         const point = controlPoint(event.clientX, event.clientY, box);
         if (event.pointerType === "touch") {
-          const gesture = touch.current.pointerUp(event.pointerId, point.x, point.y, performance.now());
-          pointers.current.delete(event.pointerId);
+          const gesture = touch.current.pointerUp(event.pointerId, event.clientX, event.clientY, performance.now());
           if (gesture !== null) {
             batch.current.moveTo(point.x, point.y, 0);
             const code = gesture.kind === "rightClick" ? 2 : 1;
@@ -198,18 +202,27 @@ export function useStreamControl(
           }
           return;
         }
-        const code = pointers.current.get(event.pointerId) ?? 1;
+        const code = pointers.current.get(event.pointerId);
+        if (code === undefined) return;
         pointers.current.delete(event.pointerId);
         batch.current.button(false, code, point.x, point.y);
       }}
+      onLostPointerCapture={(event) => {
+        // Normal implicit capture loss follows pointerup, which already removed this id.
+        if (!touch.current.has(event.pointerId) && !pointers.current.has(event.pointerId)) return;
+        touch.current = new TouchGesture();
+        pointers.current.clear();
+        batch.current.releaseHeld();
+      }}
       onPointerCancel={(event) => {
+        touch.current.cancel(event.pointerId);
         const code = pointers.current.get(event.pointerId);
         pointers.current.delete(event.pointerId);
         if (code !== undefined) batch.current.cancelButton(code);
       }}
       onWheel={(event) => {
         event.preventDefault();
-        batch.current.wheel(event.deltaY > 0 ? -3 : 3);
+        batch.current.scroll(event.deltaY, event.deltaMode);
       }}
       onContextMenu={(event) => event.preventDefault()}
       onKeyDown={(event) => {
@@ -230,7 +243,8 @@ export function useStreamControl(
           batch.current.key(false, code, controlModifiers(event));
         }
       }}
-      onBlur={() => {
+      onBlur={(event) => {
+        if (event.currentTarget.contains(event.relatedTarget)) return;
         // Losing focus stops the capture, not the grant: the person comes back with a click.
         // Everything held still gets its up before the layer lets go.
         batch.current.releaseHeld();
@@ -272,10 +286,6 @@ export function useStreamControl(
           }
         }}
       />
-      {phone && (
-        <HubIconButton size="sm" data-call-part="control-keyboard" label={text.controlKeyboard}
-          icon={<Keyboard size={16} />} onClick={() => inputRef.current?.focus()} />
-      )}
     </div>
   ) : null;
 

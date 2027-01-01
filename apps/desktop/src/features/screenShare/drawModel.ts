@@ -113,6 +113,9 @@ export interface Batch {
  */
 export class StrokeBatcher {
   readonly stroke: number;
+  private wireStroke: number;
+  private count = 0;
+  private completed: Batch[] = [];
   private waiting: number[] = [];
   private last: [number, number] | null = null;
   private ended = false;
@@ -120,11 +123,27 @@ export class StrokeBatcher {
 
   constructor(stroke: number) {
     this.stroke = stroke;
+    this.wireStroke = stroke;
+  }
+
+  get nextStroke(): number {
+    return (this.wireStroke % 4_294_967_295) + 1;
   }
 
   add(point: [number, number]): void {
     if (this.ended) return;
     if (this.last !== null && this.last[0] === point[0] && this.last[1] === point[1]) return;
+    // Reserve one point to close a segment after a flush.
+    if (this.count === 1_023 && this.last !== null) {
+      this.ended = true;
+      this.completed = this.take();
+      this.ended = false;
+      this.sent = false;
+      this.wireStroke = this.nextStroke;
+      this.waiting.push(...this.last);
+      this.count = 1;
+    }
+    this.count += 1;
     this.last = point;
     this.waiting.push(point[0], point[1]);
   }
@@ -134,19 +153,53 @@ export class StrokeBatcher {
   }
 
   take(): Batch[] {
-    const batches: Batch[] = [];
+    const batches = this.completed;
+    this.completed = [];
     while (this.waiting.length > 0) {
       const points = this.waiting.splice(0, 2 * DRAW_BATCH_MAX_POINTS);
-      batches.push({ stroke: this.stroke, width: DRAW_WIDTH, end: false, points });
+      batches.push({ stroke: this.wireStroke, width: DRAW_WIDTH, end: false, points });
     }
     if (this.ended && !this.sent && batches.length === 0 && this.last !== null) {
       // The stroke ended with nothing new: its last point closes it.
-      batches.push({ stroke: this.stroke, width: DRAW_WIDTH, end: true, points: [...this.last] });
+      batches.push({ stroke: this.wireStroke, width: DRAW_WIDTH, end: true, points: [...this.last] });
     }
     const last = batches.at(-1);
     if (last !== undefined && this.ended) last.end = true;
     if (this.ended && batches.length > 0) this.sent = true;
     return batches;
+  }
+}
+
+/** Pace even bursts of coalesced samples within the drawer's 40 batches per second. */
+export class StrokeQueue {
+  private pending: Batch[] = [];
+  private timer: number | null = null;
+
+  private readonly send: (batch: Batch) => void;
+
+  constructor(send: (batch: Batch) => void) {
+    this.send = send;
+  }
+
+  push(batches: Batch[]): void {
+    for (const batch of batches) this.pending.push(batch);
+    if (this.timer === null) this.flush();
+  }
+
+  private flush = (): void => {
+    const batch = this.pending.shift();
+    if (batch === undefined) {
+      this.timer = null;
+      return;
+    }
+    this.send(batch);
+    this.timer = window.setTimeout(this.flush, 26);
+  };
+
+  clear(): void {
+    if (this.timer !== null) window.clearTimeout(this.timer);
+    this.timer = null;
+    this.pending = [];
   }
 }
 
