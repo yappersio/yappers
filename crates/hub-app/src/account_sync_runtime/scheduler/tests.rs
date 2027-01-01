@@ -18,7 +18,7 @@ use super::{
 use crate::{
     AccountSyncError, AccountSyncRoute, AccountSyncRuntime, AccountSyncRuntimeConfig,
     AccountSyncRuntimeError, AccountSyncTrigger, HubApp, InitialVaultProtector,
-    MAX_ACCOUNT_SYNC_ROUTES, sync::DeviceSyncNetworkError,
+    MAX_ACCOUNT_SYNC_ROUTES, StateInvalidationScope, sync::DeviceSyncNetworkError,
 };
 
 fn route(index: u8) -> AccountSyncRoute {
@@ -746,7 +746,7 @@ fn a_parked_route_waits_for_its_sibling_to_be_seen() {
     pending.wake(key, Instant::now(), AccountSyncTrigger::AccountMutation);
     pending.prompt(key);
     pending.queue([key]);
-    assert!(pending.retry_deadline().is_none());
+    assert!(pending.retry_deadline(&BTreeSet::new()).is_none());
     assert!(take(&mut pending, &routes, &BTreeSet::new()).is_empty());
     pending.unpark(|_| true);
     pending.queue([key]);
@@ -810,6 +810,79 @@ async fn a_failed_route_is_retried_by_its_backoff_without_a_ticker() {
     })
     .await
     .expect("the failed route is retried well before a 60 s interval");
+    runtime.shutdown().await.unwrap();
+    endpoint.close().await;
+}
+
+/// A route whose deadline passed is still waited for, at once; one that runs, or that finds
+/// every slot taken, is not, so neither wakes the actor before a completion.
+#[tokio::test(start_paused = true)]
+async fn an_overdue_route_keeps_its_deadline_unless_it_cannot_start() {
+    let routes = initial_route_map((1..=5).map(route).collect()).unwrap();
+    let key = route(5).key();
+    let mut pending = PendingRoutes::default();
+    pending.failed(key);
+    pending.queue([key]);
+    let due = pending.ready_at(key).unwrap();
+    tokio::time::advance(FAILURE_RETRY_CAP).await;
+    assert!(due < Instant::now());
+    assert_eq!(pending.retry_deadline(&BTreeSet::new()), Some(due));
+    assert_eq!(pending.retry_deadline(&BTreeSet::from([key])), None);
+    let full = (1..=4).map(|index| route(index).key()).collect();
+    assert_eq!(pending.retry_deadline(&full), None);
+    assert!(take(&mut pending, &routes, &full).is_empty());
+    assert_eq!(take(&mut pending, &routes, &BTreeSet::new()), [route(5)]);
+    assert_eq!(pending.retry_deadline(&BTreeSet::new()), None);
+}
+
+/// The actor starts a route whose deadline passed while an unrelated account change was what
+/// it woke for, with nothing else to wake it.
+#[tokio::test(start_paused = true)]
+async fn an_unrelated_change_never_costs_a_route_its_retry() {
+    let directory = tempfile::tempdir().unwrap();
+    let password = VaultPassword::new("account-sync-runtime-overdue");
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    app.create_account(InitialVaultProtector::Password(&password))
+        .unwrap();
+    let node = app
+        .unlock_local_device_password(&password, 1)
+        .unwrap()
+        .bind(hub_net::EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let identity = node.identity();
+    let endpoint = node.endpoint().clone();
+    let unreachable = EndpointAddr::new(SecretKey::from_bytes(&[97; 32]).public())
+        .with_ip_addr("127.0.0.1:9".parse::<SocketAddr>().unwrap());
+    let runtime = AccountSyncRuntime::spawn(
+        Arc::clone(&app),
+        endpoint.clone(),
+        identity,
+        node.shared_signing_device(),
+        vec![AccountSyncRoute::new(
+            identity.account_id(),
+            DeviceId::from_bytes([97; 32]),
+            1,
+            unreachable,
+        )],
+        AccountSyncRuntimeConfig::new(Duration::from_secs(60), Duration::from_millis(300)).unwrap(),
+    )
+    .unwrap();
+    let mut snapshots = runtime.subscribe();
+    for _ in 0..4 {
+        tokio::time::timeout(Duration::from_secs(30), snapshots.changed())
+            .await
+            .expect("the overdue route starts without another wake")
+            .unwrap();
+        assert_eq!(snapshots.borrow_and_update().unwrap().report.failed, 1);
+        // Both are ready when the actor runs next: the change, and the retry's deadline.
+        app.publish_state_invalidation(
+            identity.account_id(),
+            [StateInvalidationScope::MessageClock],
+        )
+        .unwrap();
+        tokio::time::advance(FAILURE_RETRY_CAP).await;
+    }
     runtime.shutdown().await.unwrap();
     endpoint.close().await;
 }

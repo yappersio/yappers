@@ -365,11 +365,17 @@ impl PendingRoutes {
         }
     }
 
-    fn retry_deadline(&self) -> Option<Instant> {
+    /// When a queued route may next start: `None` while every slot is taken, and never for a
+    /// route that is running, since only a completion lets either start. A deadline already
+    /// past is returned as it is, so the wait for it ends at once.
+    fn retry_deadline(&self, active: &BTreeSet<RouteKey>) -> Option<Instant> {
+        if active.len() >= MAX_ROUTES_PER_BATCH {
+            return None;
+        }
         self.membership
             .iter()
+            .filter(|key| !active.contains(*key))
             .filter_map(|key| self.ready_at(*key))
-            .filter(|deadline| *deadline > Instant::now())
             .min()
     }
 
@@ -475,7 +481,9 @@ async fn run_runtime(
     spawn_routes!(AccountSyncTrigger::Startup);
 
     loop {
-        let retry_deadline = pending.retry_deadline();
+        // Whichever branch ended the last wait, a route whose delay passed meanwhile starts now.
+        spawn_routes!(AccountSyncTrigger::RecoveryCoalesced);
+        let retry_deadline = pending.retry_deadline(&active_routes);
         tokio::select! {
             command = command_rx.recv() => match command {
                 Some(RuntimeCommand::ReprobeParked { reply }) => {
@@ -578,13 +586,8 @@ async fn run_runtime(
                 }
                 Err(_) => sibling_wakes_open = false,
             },
-            () = local_recovery.ready() => {
-                pending.reprobe_parked(&active_routes);
-                spawn_routes!(AccountSyncTrigger::RecoveryCoalesced);
-            },
-            _ = wait_retry_deadline(retry_deadline) => {
-                spawn_routes!(AccountSyncTrigger::RecoveryCoalesced);
-            },
+            () = local_recovery.ready() => pending.reprobe_parked(&active_routes),
+            _ = wait_retry_deadline(retry_deadline) => {}
             completion = syncs.join_next_with_id(), if !syncs.is_empty() => {
                 match completion {
                     Some(Ok((task_id, completion))) => {
@@ -769,7 +772,6 @@ async fn run_runtime(
                     }
                     None => {}
                 }
-                spawn_routes!(AccountSyncTrigger::RecoveryCoalesced);
             },
         }
     }
