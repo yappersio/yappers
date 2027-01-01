@@ -165,7 +165,7 @@ export function ScopedForumView({
         onClose={() => setPosting(false)}
         onStarted={(started) => {
           threads.reload();
-          actions?.openThread({ channelId, anchor: started.anchor });
+          actions?.openThread({ channelId, anchor: started.anchor, created: true });
         }}
       />
     </section>

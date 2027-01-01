@@ -187,7 +187,7 @@ export type ScenePanel =
   /** A channel's Threads list. */
   | { kind: "threads"; channelId: string }
   /** One thread (its anchor), with what the opener knew of it. */
-  | { kind: "thread"; channelId: string; anchor: string; summary?: ScopedThreadSummary };
+  | { kind: "thread"; channelId: string; anchor: string; summary?: ScopedThreadSummary; created?: boolean };
 
 export type ResolvedPanel =
   | "none" | "members" | "settings" | "search" | "pins" | "shared" | "threads" | "thread" | "voice";
@@ -491,7 +491,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const [threadFull, setThreadFull] = useState(false);
   // A request to open a thread or a list of another channel waits for the route to get there.
   const [pendingThread, setPendingThread] = useState<
-    | { kind: "thread"; channelId: string; anchor: string; summary?: ScopedThreadSummary }
+    | { kind: "thread"; channelId: string; anchor: string; summary?: ScopedThreadSummary; created?: boolean }
     | { kind: "threads"; channelId: string }
     | null
   >(null);
@@ -537,7 +537,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
     setThreadFull(pendingThread.kind === "thread" && isMobileRuntime());
     setPanel(
       pendingThread.kind === "thread"
-        ? { kind: "thread", channelId: pendingThread.channelId, anchor: pendingThread.anchor, summary: pendingThread.summary }
+        ? pendingThread
         : { kind: "threads", channelId: pendingThread.channelId },
     );
     contextColumn.reveal();
@@ -1061,6 +1061,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           channels={channels}
           anchor={threadPanel.anchor}
           initial={threadPanel.summary}
+          created={threadPanel.created}
           localName={localName}
           contacts={contacts}
           ownerAccountId={space?.ownerAccountId ?? null}
@@ -1474,7 +1475,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
                 return { ok: false, message: text.errorMessage(commandErrorCode(error)) };
               }
               setNameFor(null);
-              requestThread({ kind: "thread", channelId: nameFor.channelId, anchor: nameFor.message.createOperationId });
+              requestThread({ kind: "thread", channelId: nameFor.channelId, anchor: nameFor.message.createOperationId, created: true });
               return { ok: true };
             }}
           />
@@ -1486,7 +1487,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
             forumTags={null}
             onClose={() => setNewThreadOpen(false)}
             onStarted={(started) =>
-              requestThread({ kind: "thread", channelId: roomChannel.channelId, anchor: started.anchor })
+              requestThread({ kind: "thread", channelId: roomChannel.channelId, anchor: started.anchor, created: true })
             }
           />
         </>

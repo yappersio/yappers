@@ -1,5 +1,5 @@
 import { ArrowLeft, Maximize2, MoreHorizontal } from "lucide-react";
-import { useCallback, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import type { ContactSnapshot } from "../../../bridge/backend";
 import type { ScopedRoleSummary } from "../../../bridge/scopedRolesBridge";
@@ -37,6 +37,8 @@ export interface ScopedThreadPanelProps {
   anchor: string;
   /** What the opener already knew of the thread, shown until the list answers. */
   initial?: ScopedThreadSummary;
+  /** The reader started the thread just now: the list may not hold its row yet. */
+  created?: boolean;
   localName: string | null;
   contacts: readonly ContactSnapshot[];
   ownerAccountId: string | null;
@@ -68,7 +70,7 @@ export interface ScopedThreadPanelProps {
  * list is read again; a refusal is a toast.
  */
 export function ScopedThreadPanel(props: ScopedThreadPanelProps) {
-  const { accountId, spaceId, channel, anchor, initial, full, onToggleFull, onClose, canSendInThreads } = props;
+  const { accountId, spaceId, channel, anchor, initial, created = false, full, onToggleFull, onClose, canSendInThreads } = props;
   const { messages } = useI18n();
   const text = messages.threads;
   const spacesText = messages.scopedSpaces;
@@ -76,7 +78,12 @@ export function ScopedThreadPanel(props: ScopedThreadPanelProps) {
   const channelId = channel.channelId;
   const list = useChannelThreads(spaceId, channelId);
   const listed = list.state.status === "loading" ? null : list.state.data;
-  const thread = listed?.find((candidate) => candidate.anchor === anchor) ?? initial ?? null;
+  const row = listed?.find((candidate) => candidate.anchor === anchor) ?? null;
+  const wasListed = useRef(false);
+  if (row !== null) wasListed.current = true;
+  // The list says what is there: without the row the thread is gone, unless that row is still coming.
+  const gone = listed !== null && row === null && (!created || wasListed.current);
+  const thread = row ?? (gone ? null : (initial ?? null));
   const [renaming, setRenaming] = useState(false);
   const phone = isMobileRuntime();
 
@@ -141,7 +148,6 @@ export function ScopedThreadPanel(props: ScopedThreadPanelProps) {
   );
 
   if (thread === null) {
-    const gone = list.state.status === "ready";
     return (
       <section {...anatomyProps("section", { "data-scope": "space-thread", "data-part": "root" })} data-full={full ? "" : undefined}>
         <PanelHeader title={text.threadPanelTitle} full={full} phone={phone} onToggleFull={onToggleFull} onClose={onClose} text={text} />

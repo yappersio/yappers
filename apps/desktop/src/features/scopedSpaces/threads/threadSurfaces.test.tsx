@@ -488,7 +488,7 @@ describe("the forum's post list", () => {
 });
 
 describe("the thread panel", () => {
-  const panel = (full = false) =>
+  const panel = (full = false, opener: { initial?: ScopedThreadSummary; created?: boolean } = {}) =>
     renderToStaticMarkup(
       shell(
         <ScopedThreadPanel
@@ -497,6 +497,7 @@ describe("the thread panel", () => {
           channel={{ channelId: CHANNEL, name: "general", channelType: "text" } as ScopedChannelSummary}
           channels={[]}
           anchor={ANCHOR}
+          {...opener}
           localName={null}
           contacts={[]}
           ownerAccountId={null}
@@ -522,6 +523,32 @@ describe("the thread panel", () => {
     const html = panel();
     expect(html).toContain("This thread isn&#x27;t available anymore.");
     expect(byRole(html, "button", "Open full size")).not.toBeNull();
+  });
+
+  it("says so, without messages or a composer, whatever the opener knew of the thread", () => {
+    const initial = thread("9", { title: "Hidden since", following: true });
+    reads.threads = { status: "loading" };
+    const before = panel(false, { initial });
+    expect(before).toContain("Hidden since");
+    expect(hasPart(before, "space-composer", "root")).toBe(true);
+    reads.threads = ready([thread("1")]);
+    const html = panel(false, { initial });
+    expect(html).toContain("This thread isn&#x27;t available anymore.");
+    expect(html).not.toContain("Hidden since");
+    expect(hasPart(html, "space-composer", "root")).toBe(false);
+    expect(hasPart(html, "space-channel", "messages")).toBe(false);
+  });
+
+  it("keeps what the opener knew while the list cannot be read", () => {
+    reads.threads = { status: "error", errorCode: "backend_unavailable", data: null };
+    expect(panel(false, { initial: thread("9", { title: "Plans" }) })).toContain("Plans");
+  });
+
+  it("does not call a thread gone that was started just now and is not listed yet", () => {
+    reads.threads = ready([thread("1")]);
+    expect(panel(false, { created: true })).not.toContain("available anymore");
+    reads.threads = ready([thread("1"), thread("9", { title: "Fresh" })]);
+    expect(panel(false, { created: true })).toContain("Fresh");
   });
 
   it("has no close of its own in the context column, where the shell's panel header has the one Close", () => {

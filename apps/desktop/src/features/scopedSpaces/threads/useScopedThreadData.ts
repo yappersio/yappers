@@ -5,7 +5,7 @@
 // share one read in flight and, where asked, a minimum gap; every timer and listener is removed
 // with the component.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type { ScopedMessage } from "../../../bridge/scopedMessageDto";
 import {
@@ -20,9 +20,7 @@ import { commandErrorCode } from "../../../bridge/scopedValidation";
 import { toggleScopedReaction } from "../scopedReactionModel";
 import { useSpaceInvalidation } from "../useSpaceInvalidation";
 import { listenThreadReactions, type ThreadReactionPatch } from "./threadReactionPatches";
-
-/** How many messages one thread page reads (a channel page's size). */
-export const THREAD_PAGE_LIMIT = 50;
+import { createThreadWindow } from "./threadWindow";
 
 export type ReadState<T> =
   | { status: "loading" }
@@ -180,23 +178,34 @@ export function applyReactionToggles(
   });
 }
 
+type PageStatus = "idle" | "loading" | "error";
+
 export interface ThreadMessagesView {
   status: "loading" | "ready" | "error";
   errorCode: string | null;
   /** Newest first, as a channel page is. */
   messages: readonly ScopedMessage[];
   hasOlder: boolean;
-  olderStatus: "idle" | "loading" | "error";
-  loadOlder(): void;
+  olderStatus: PageStatus;
+  loadOlder(): Promise<boolean>;
+  /** The messages stop short of the newest one (the reader paged far up). */
+  hasNewer: boolean;
+  newerStatus: PageStatus;
+  loadNewer(): Promise<boolean>;
+  showNewest(): Promise<boolean>;
+  /** The timeline's top row, or null while it follows the newest message. */
+  noteReader(messageId: string | null): void;
+  /** Rows that stay held while they are shown (the message being edited). */
+  keepRows(messageIds: readonly string[]): void;
   reload(): void;
 }
 
-const NO_MESSAGES: readonly ScopedMessage[] = [];
+/** Each page a refresh takes keeps the next one at least this far away. */
+const THREAD_PAGE_GAP_MS = 250;
 
 /**
- * A thread's messages: the newest page, read again on every change of the Space's channel, and the
- * older pages the reader pages in (kept across the newest page's refreshes, minus what it now
- * holds).
+ * A thread's messages: a bounded window (`threadWindow.ts`) read again on every change of the
+ * Space's channel, with the older and newer pages the reader pages in.
  */
 export function useThreadMessages(
   spaceId: string,
@@ -204,49 +213,17 @@ export function useThreadMessages(
   anchor: string,
 ): ThreadMessagesView {
   const readKey = `${spaceId}:${channelId}:${anchor}`;
-  const { state, reload } = useInvalidatedRead(spaceId, channelId, readKey, () =>
-    scopedThreadMessages(spaceId, channelId, anchor, null, THREAD_PAGE_LIMIT),
-  { minGapMs: 250, thread: anchor });
-  const [older, setOlder] = useState<{
-    key: string;
-    messages: ScopedMessage[];
-    nextCursor: string | null;
-    status: "idle" | "loading" | "error";
-  } | null>(null);
-  const olderHere = older?.key === readKey ? older : null;
-  const page = state.status === "loading" ? null : state.data;
-  const olderRef = useRef(olderHere);
-  olderRef.current = olderHere;
-  const cursorRef = useRef<string | null>(null);
-  cursorRef.current = olderHere !== null ? olderHere.nextCursor : (page?.nextCursor ?? null);
-  const live = useRef(true);
-  useEffect(() => {
-    live.current = true;
-    return () => {
-      live.current = false;
-    };
-  }, []);
-
-  const loadOlder = useCallback(() => {
-    const cursor = cursorRef.current;
-    if (cursor === null || olderRef.current?.status === "loading") return;
-    const held = olderRef.current;
-    setOlder({ key: readKey, messages: held?.messages ?? [], nextCursor: cursor, status: "loading" });
-    void scopedThreadMessages(spaceId, channelId, anchor, cursor, THREAD_PAGE_LIMIT).then(
-      (more) => {
-        if (!live.current) return;
-        setOlder((current) =>
-          current?.key !== readKey
-            ? current
-            : { key: readKey, messages: [...current.messages, ...more.messages], nextCursor: more.nextCursor, status: "idle" },
-        );
-      },
-      () => {
-        if (!live.current) return;
-        setOlder((current) => (current?.key !== readKey ? current : { ...current, status: "error" }));
-      },
-    );
-  }, [anchor, channelId, readKey, spaceId]);
+  const held = useMemo(
+    () => createThreadWindow((before, limit) => scopedThreadMessages(spaceId, channelId, anchor, before, limit)),
+    [anchor, channelId, spaceId],
+  );
+  const { window, older, newer } = useSyncExternalStore(held.subscribe, held.getState, held.getState);
+  const pages = useRef(1);
+  const { state, reload } = useInvalidatedRead(spaceId, channelId, readKey, async () => {
+    pages.current = await held.refresh();
+    return { pages: pages.current };
+  }, { minGapMs: THREAD_PAGE_GAP_MS * pages.current, thread: anchor });
+  const landed = state.status === "loading" ? null : state.data;
 
   // Reactions the reader toggled here that the next read has not confirmed: laid over the messages
   // at once, dropped when a read lands (it holds what the backend has, or the rolled-back toggle).
@@ -254,31 +231,29 @@ export function useThreadMessages(
   useEffect(
     () =>
       listenThreadReactions((patch) => {
-        if (patch.spaceId === spaceId && patch.channelId === channelId) setToggles((held) => [...held, patch]);
+        if (patch.spaceId === spaceId && patch.channelId === channelId) setToggles((waiting) => [...waiting, patch]);
       }),
     [channelId, spaceId],
   );
   useEffect(() => {
     setToggles([]);
-  }, [page, readKey]);
+  }, [landed, readKey]);
 
-  const messages = useMemo(() => {
-    if (page === null) return NO_MESSAGES;
-    let merged = page.messages;
-    if (olderHere !== null && olderHere.messages.length > 0) {
-      const newest = new Set(page.messages.map((message) => message.messageId));
-      merged = [...page.messages, ...olderHere.messages.filter((message) => !newest.has(message.messageId))];
-    }
-    return applyReactionToggles(merged, toggles);
-  }, [olderHere, page, toggles]);
+  const messages = useMemo(() => applyReactionToggles(window.messages, toggles), [toggles, window.messages]);
 
   return {
-    status: state.status === "loading" ? "loading" : state.status === "error" && page === null ? "error" : "ready",
+    status: state.status === "loading" ? "loading" : state.status === "error" && landed === null ? "error" : "ready",
     errorCode: state.status === "error" ? state.errorCode : null,
     messages,
-    hasOlder: cursorRef.current !== null,
-    olderStatus: olderHere?.status ?? "idle",
-    loadOlder,
+    hasOlder: window.nextCursor !== null,
+    olderStatus: older,
+    loadOlder: held.loadOlder,
+    hasNewer: window.hasNewer,
+    newerStatus: newer,
+    loadNewer: held.loadNewer,
+    showNewest: held.showNewest,
+    noteReader: held.noteReader,
+    keepRows: held.keepRows,
     reload,
   };
 }

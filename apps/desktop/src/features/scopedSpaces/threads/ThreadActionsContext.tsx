@@ -14,8 +14,11 @@ import { threadAgo } from "./threadModel";
 export interface ThreadActions {
   /** The reader holds `create_threads` in the channel on screen: "Create thread" shows. */
   canCreate: boolean;
-  /** Opens a thread (its panel; full screen on a phone), going to its channel first if needed. */
-  openThread(target: { channelId: string; anchor: string; summary?: ScopedThreadSummary }): void;
+  /**
+   * Opens a thread (its panel; full screen on a phone), going to its channel first if needed.
+   * `created`: the reader started it just now, so the lists may not hold it yet.
+   */
+  openThread(target: { channelId: string; anchor: string; summary?: ScopedThreadSummary; created?: boolean }): void;
   /** Asks for a title, makes a thread on `message` and opens it. */
   createThread(message: ScopedMessage): void;
   /** Opens a channel's Threads list. */

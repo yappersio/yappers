@@ -36,6 +36,8 @@ import {
 import { threadClosedReason, threadScopeId, type ThreadAbilities } from "./threadModel";
 import { useThreadMessages } from "./useScopedThreadData";
 
+/** Pending rows belong at the newest end, which a window short of it does not show. */
+const NO_PENDING: readonly ScopedMessage[] = [];
 
 export interface ScopedThreadChatProps {
   accountId: string;
@@ -68,8 +70,9 @@ export interface ScopedThreadChatProps {
  * started from at its head, and its own composer -- `ScopedComposer` in thread mode, so every
  * send names the thread. An archived thread, a locked one and a reader who may not write show a
  * short notice in place of the composer (an archived thread's carries Unarchive for its creator
- * and managers). The thread is marked read whenever its newest message is on screen and the
- * window is attended.
+ * and managers). The thread is marked read only while its newest end is on screen and the window
+ * is attended: replies that arrive below a reader who scrolled up stay unread, also when the
+ * window is focused again.
  */
 export function ScopedThreadChat({
   accountId,
@@ -121,12 +124,14 @@ export function ScopedThreadChat({
   const [editingId, setEditingId] = useState<string | null>(null);
   const skeleton = useDelayed(view.status === "loading", 150);
 
-  // The thread is read once its newest message is shown and again when a newer one arrives.
-  const newest = view.messages[0]?.createOperationId ?? null;
+  // The thread is read once its newest end is shown and again when a newer message arrives there.
+  const newest = view.hasNewer ? null : (view.messages[0]?.createOperationId ?? null);
   const newestAt = view.messages[0]?.createdAtMs ?? 0;
   const marked = useRef<string | null>(null);
+  const atNewest = useRef(false);
   const markRead = useCallback(() => {
-    if (newest === null || marked.current === newest || readingObscured || !windowAttention.attended()) return;
+    if (!atNewest.current || newest === null || marked.current === newest || readingObscured ||
+      !windowAttention.attended()) return;
     marked.current = newest;
     void scopedMarkThreadRead(spaceId, channelId, anchor).then(
       // A mention of the reader in this thread is read with it.
@@ -140,6 +145,13 @@ export function ScopedThreadChat({
     markRead();
     return windowAttention.onAttended(markRead);
   }, [markRead]);
+  const { noteReader, keepRows } = view;
+  const readerRow = useCallback((messageId: string | null) => {
+    atNewest.current = messageId === null;
+    noteReader(messageId);
+    if (atNewest.current) markRead();
+  }, [markRead, noteReader]);
+  useEffect(() => keepRows(editingId === null ? [] : [editingId]), [editingId, keepRows]);
 
   const editing = editingId === null ? null : (view.messages.find((message) => message.messageId === editingId) ?? null);
   // The edited message left the thread: the edit ends.
@@ -221,12 +233,17 @@ export function ScopedThreadChat({
         canPin={false}
         canReact={canReact}
         messages={view.messages}
-        pending={pending}
+        pending={view.hasNewer ? NO_PENDING : pending}
         followRequest={followRequest}
         rowKeys={sendAliases}
         hasOlder={view.hasOlder}
         olderStatus={view.olderStatus}
         onLoadOlder={view.loadOlder}
+        hasNewer={view.hasNewer}
+        newerStatus={view.newerStatus}
+        onLoadNewer={view.loadNewer}
+        onJumpToNewest={view.showNewest}
+        onReaderRow={readerRow}
         onReachNewest={markRead}
         head={head}
         newDividerId={null}
