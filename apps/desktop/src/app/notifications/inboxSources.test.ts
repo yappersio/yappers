@@ -456,6 +456,24 @@ it("mentions-level looks read the page when the backend flags a mention", async 
     harness.engine.stop();
   }
 });
+it("reads the page for a mention that shares its look with a plain message", async () => {
+  notificationLevelsStore.setState({ levels: { [SPACE]: "mentions" } });
+  const harness = createHarness();
+  await harness.start();
+  try {
+    harness.world.pages.set(`${SPACE}/${GENERAL}`, [
+      scopedMessage({ roleMention: true, text: "for you", createdAtMs: Date.now() }),
+    ]);
+    await harness.emit([
+      { kind: "spaceChannel", spaceId: SPACE, channelId: GENERAL },
+      { kind: "spaceChannel", spaceId: SPACE, channelId: GENERAL, mentionsReader: true },
+    ]);
+    await harness.settle();
+    expect(harness.notifier.show).toHaveBeenCalledOnce();
+  } finally {
+    harness.engine.stop();
+  }
+});
 it("broken storage deduplicates repeated contact and join snapshots in memory", async () => {
   io.read.mockRejectedValueOnce(new Error("blocked"));
   await activateInbox(ME);

@@ -59,6 +59,8 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
   const lastLook = new Map<string, number>();
   const trailing = new Map<string, ReturnType<typeof setTimeout>>();
   const LOOK_GAP_MS = 500;
+  /** Channels a mention arrived in that no look has read yet: looks at one channel are shared. */
+  const mentioned = new Set<string>();
 
   function readFacts(spaceId: string, channelId: string): ChannelFacts {
     const entries = deps.queryStore.getState().entries;
@@ -307,6 +309,7 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       return Promise.resolve();
     }
     lastLook.set(key, now);
+    if (mentionsReader) mentioned.add(key);
     return context
       .coalesce(key, async () => {
         const finish = beginChannelLook(context.accountId, `${spaceId}/${channelId}`);
@@ -314,7 +317,7 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
         try {
           await evaluate(spaceId, channelId, () => {
             observed = true;
-          }, mentionsReader);
+          }, mentioned.delete(key));
         } finally {
           finish(observed);
         }

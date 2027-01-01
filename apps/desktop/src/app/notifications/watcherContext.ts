@@ -3,6 +3,7 @@ import type { InboxEvent } from "./inboxModel";
 // (every store, bridge call and output it touches, injected so the tests run it on fakes), and the
 // context each watcher gets for one account's run.
 
+import type { ConversationPageResponse } from "../../bridge/backend";
 import type { AppInvalidatedEvent, InvalidationScope } from "../../bridge/stateEvents";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type { ScopedThreadSummary } from "../../bridge/scopedThreadDto";
@@ -57,6 +58,8 @@ export interface NotificationEngineDeps {
   refreshChannels(spaceId: string): Promise<void>;
   /** Refetches a direct conversation's newest page into the conversation store. */
   refreshConversation(accountId: string, peerAccountId: string): Promise<boolean>;
+  /** A direct conversation's newest page, read beside the store: no window of it moves. */
+  fetchDirectMessages(peerAccountId: string): Promise<ConversationPageResponse>;
   /** Fetches a voice channel's participants into the query store. */
   fetchVoiceParticipants(spaceId: string, channelId: string): Promise<void>;
   /** Optional decorative motion; no notice payload or authority crosses this output. */

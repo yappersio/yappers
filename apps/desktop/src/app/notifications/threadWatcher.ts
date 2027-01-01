@@ -15,6 +15,7 @@ import { SCOPED_SPACE_LIST_KEY, scopedMembersKey } from "../../features/scopedSp
 import { scopedAuthor, scopedBlockedAuthors, scopedMemberNames } from "../../features/scopedSpaces/scopedTimelineAdapter";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import type { InvalidationScope } from "../../bridge/stateEvents";
+import { rememberBounded } from "./boundedMemory";
 import { inboxStore, recordInboxThreadRead } from "./inboxStore";
 import { channelIsSilent, decideChannelMessage } from "./notificationDecision";
 import { logSuppressed } from "./notificationGateLog";
@@ -26,6 +27,9 @@ import type { Watcher, WatcherContext } from "./watcherContext";
 
 type ThreadScope = Extract<InvalidationScope, { kind: "spaceThread" }>;
 
+/** The threads whose last told message is remembered at once. */
+const MAX_WATCHED_THREADS = 512;
+
 /** Whether a refusal is the app-lock's (the thread commands are refused while the app is locked). */
 function refusedWhileLocked(error: unknown): boolean {
   return commandErrorCode(error).includes("locked");
@@ -33,10 +37,14 @@ function refusedWhileLocked(error: unknown): boolean {
 
 export function createThreadWatcher(context: WatcherContext): Watcher {
   const { deps } = context;
+  /** Threads a mention arrived in that no look has told of yet: looks at one thread are shared. */
+  const mentioned = new Set<string>();
+  /** The last message told of in each thread. */
+  const told = new Map<string, string>();
 
-  async function evaluate(scope: ThreadScope): Promise<void> {
+  async function evaluate(scope: ThreadScope, key: string): Promise<void> {
     const { spaceId, channelId, thread } = scope;
-    const mention = scope.mention === true;
+    let mention = mentioned.delete(key);
     const preferences = context.preferences();
     if (isSpaceMuted(preferences, spaceId) || isChannelMuted(preferences, spaceId, channelId)) return;
     const level = spaceNotificationLevel(preferences, notificationLevelsStore.getState(), spaceId);
@@ -55,8 +63,9 @@ export function createThreadWatcher(context: WatcherContext): Watcher {
     const account = readReadyAccount(deps.canonical, context.accountId);
     if (account === null) return;
     const target = { kind: "channel" as const, spaceId, channelId, thread };
-    const delivery = decideChannelMessage(preferences, { ...attention, open: null }, { spaceId, channelId }, mention, level);
-    if (delivery === null && !deps.emit) return;
+    const decide = () =>
+      decideChannelMessage(preferences, { ...attention, open: null }, { spaceId, channelId }, mention, level);
+    if (decide() === null && !deps.emit) return;
 
     // A locked chat, or an app that refuses the read, tells without content.
     let summary = null;
@@ -70,6 +79,9 @@ export function createThreadWatcher(context: WatcherContext): Watcher {
       }
     }
     if (!context.active()) return;
+    // A mention that arrived during the read is told of now, with what the read brought.
+    if (mentioned.delete(key)) mention = true;
+    const delivery = decide();
     const last = summary?.lastMessage ?? null;
     if (!contentFree && (summary === null || last === null)) return;
     if (last !== null && (last.authorAccountId === context.accountId || scopedBlockedAuthors(account.contacts).has(last.authorAccountId))) return;
@@ -82,6 +94,9 @@ export function createThreadWatcher(context: WatcherContext): Watcher {
       return;
     }
     if (summary === null || last === null) return;
+    // The look that follows a shared one finds the same message: it is told once.
+    if (!mention && told.get(key) === last.createOperationId) return;
+    rememberBounded(told, key, last.createOperationId, MAX_WATCHED_THREADS);
     const entries = deps.queryStore.getState().entries;
     const members = entries[scopedMembersKey(spaceId)];
     const list = entries[SCOPED_SPACE_LIST_KEY];
@@ -153,9 +168,9 @@ export function createThreadWatcher(context: WatcherContext): Watcher {
     scopes(scopes: readonly InvalidationScope[]) {
       for (const scope of scopes) {
         if (scope.kind !== "spaceThread") continue;
-        void context
-          .coalesce(`thread:${scope.spaceId}/${scope.thread}`, () => evaluate(scope))
-          .catch(() => undefined);
+        const key = `${scope.spaceId}/${scope.thread}`;
+        if (scope.mention === true) mentioned.add(key);
+        void context.coalesce(`thread:${key}`, () => evaluate(scope, key)).catch(() => undefined);
       }
     },
     start() {

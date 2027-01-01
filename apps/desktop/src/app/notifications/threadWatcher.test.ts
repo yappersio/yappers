@@ -117,6 +117,49 @@ describe("the thread watcher", () => {
     harness.engine.stop();
   });
 
+  it("tells of a mention in the same batch as a plain message, once, at either level", async () => {
+    for (const level of ["mentions", "all"] as const) {
+      notificationLevelsStore.setState({ levels: { [SPACE]: level } });
+      const harness = await started();
+      const emit = harness.deps.emit as ReturnType<typeof vi.fn>;
+      await harness.emit([threadScope(false), threadScope(true)]);
+      await harness.settle();
+      expect(emit.mock.calls.map(([event]) => (event as InboxEvent).kind), level).toEqual(["mention"]);
+      expect(harness.notifier.show, level).not.toHaveBeenCalled();
+      harness.engine.stop();
+    }
+  });
+
+  it("tells once of a mention that arrives while the thread is being read for a plain message", async () => {
+    notificationLevelsStore.setState({ levels: { [SPACE]: "all" } });
+    const harness = await started();
+    const emit = harness.deps.emit as ReturnType<typeof vi.fn>;
+    let answer!: (value: ScopedThreadSummary) => void;
+    harness.fetchThreadSummary.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    await arrives(harness, false);
+    await arrives(harness, true);
+    expect(emit).not.toHaveBeenCalled();
+    answer(summary());
+    await harness.settle();
+    expect(emit.mock.calls.map(([event]) => (event as InboxEvent).kind)).toEqual(["mention"]);
+    expect(harness.notifier.show).not.toHaveBeenCalled();
+    harness.engine.stop();
+  });
+
+  it("keeps the mention when the read it arrived during fails", async () => {
+    notificationLevelsStore.setState({ levels: { [SPACE]: "all" } });
+    const harness = await started();
+    const emit = harness.deps.emit as ReturnType<typeof vi.fn>;
+    let fail!: (error: unknown) => void;
+    harness.fetchThreadSummary.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }));
+    await arrives(harness, false);
+    await arrives(harness, true);
+    fail({ code: "backend_unavailable" });
+    await harness.settle();
+    expect(emit.mock.calls.map(([event]) => (event as InboxEvent).kind)).toEqual(["mention"]);
+    harness.engine.stop();
+  });
+
   it("keeps a mention in the inbox as a thread item, and a plain message out of it", async () => {
     const harness = await started();
     const emit = harness.deps.emit as ReturnType<typeof vi.fn>;

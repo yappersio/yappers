@@ -124,13 +124,14 @@ export function createHarness(options: HarnessOptions = {}) {
   const fetchVoiceParticipants = vi.fn(async (spaceId: string, channelId: string) => {
     seedParticipants(world.participants, spaceId, channelId);
   });
+  const fetchDirectMessages = vi.fn(async (peerAccountId: string) => ({
+    revision: world.revision,
+    messages: [...(world.directPages.get(peerAccountId) ?? [])],
+    nextBeforeSeq: null,
+    readThroughSeq: world.directRead.get(peerAccountId) ?? null, readThroughCreatedAtMs: null,
+  }));
   const adapter = new ConversationQueryAdapter(conversations, {
-    getPage: async (peerAccountId) => ({
-      revision: world.revision,
-      messages: [...(world.directPages.get(peerAccountId) ?? [])],
-      nextBeforeSeq: null,
-      readThroughSeq: world.directRead.get(peerAccountId) ?? null, readThroughCreatedAtMs: null,
-    }),
+    getPage: (peerAccountId) => fetchDirectMessages(peerAccountId),
     markRead: async () => {
       throw new Error("the notification engine never marks a conversation read");
     },
@@ -176,6 +177,7 @@ export function createHarness(options: HarnessOptions = {}) {
     fetchThreadSummary,
     refreshChannels,
     refreshConversation,
+    fetchDirectMessages,
     fetchVoiceParticipants,
     notifier: {
       show(notice) {
@@ -249,6 +251,7 @@ export function createHarness(options: HarnessOptions = {}) {
     fetchThreadSummary,
     refreshChannels,
     refreshConversation,
+    adapter,
     fetchVoiceParticipants,
     setSpaces,
     setChannels,

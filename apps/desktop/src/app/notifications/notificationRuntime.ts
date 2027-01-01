@@ -13,6 +13,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isAndroidRuntime, isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { createAndroidOsNotifier } from "../../mobile/androidNotifications";
 
+import { getConversationPage } from "../../bridge/backend";
 import { listenForInvalidations } from "../../bridge/stateEvents";
 import { scopedThreadSummary } from "../../bridge/scopedThreadsBridge";
 import { conversationQueryAdapter } from "../../features/messages/ConversationQueryAdapter";
@@ -94,6 +95,7 @@ export function createDesktopNotificationEngine(
     refreshChannels: (spaceId) => fetchScopedSpaceChannels(scopedSpaceQueryStore, spaceId),
     refreshConversation: (accountId, peerAccountId) =>
       conversationQueryAdapter.refreshForNotice(accountId, peerAccountId),
+    fetchDirectMessages: (peerAccountId) => getConversationPage(peerAccountId, null),
     fetchVoiceParticipants: (spaceId, channelId) =>
       fetchScopedVoiceParticipants(scopedSpaceQueryStore, spaceId, channelId),
     visualNotice: logoNotification,

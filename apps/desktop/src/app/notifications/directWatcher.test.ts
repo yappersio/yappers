@@ -213,6 +213,37 @@ describe("a direct message", () => {
     expect(harness.notifier.show).toHaveBeenCalledExactlyOnceWith({ title: "Alice", body: "new" });
   });
 
+  it("tells once, with its sound, of a message that comes while its chat is open at old history, and keeps that place", async () => {
+    const harness = createHarness();
+    await harness.start();
+    harness.world.focused = false;
+    harness.world.open = { kind: "direct", peerAccountId: ALICE };
+    const key = conversationKey(ME, ALICE);
+    const old = newMessage(2, "old", { admittedAtMs: NOW - 1 });
+    harness.world.directPages.set(ALICE, [old]);
+    await harness.adapter.open(ME, ALICE);
+    const generation = harness.conversations.getState().beginNewest(key, "around")!;
+    harness.conversations.getState().applyAround(key, generation, {
+      revision: 1, messages: [old], nextBeforeSeq: null, readThroughSeq: null, readThroughCreatedAtMs: null, hasNewer: true,
+    });
+    const place = () => harness.conversations.getState().entries[key]!.window;
+    const before = place();
+    expect(before.mode).toBe("archive");
+
+    await arrive(harness, [newMessage(5, "new"), old]);
+    await arrive(harness, [newMessage(5, "new"), old]);
+    expect(harness.notifier.show).toHaveBeenCalledExactlyOnceWith({ title: "Alice", body: "new" });
+    expect(harness.sounds.play).toHaveBeenCalledExactlyOnceWith("direct");
+    expect(place()).toBe(before);
+
+    // Back at the newest messages, nothing is told again; the next one is.
+    await harness.adapter.returnToNewest(ME, ALICE);
+    await arrive(harness, [newMessage(5, "new"), old]);
+    expect(harness.notifier.show).toHaveBeenCalledTimes(1);
+    await arrive(harness, [newMessage(6, "next"), newMessage(5, "new"), old]);
+    expect(harness.notifier.show).toHaveBeenCalledTimes(2);
+  });
+
   it("is not told again after Do Not Disturb ends", async () => {
     const harness = createHarness();
     harness.preferences.getState().update({ doNotDisturb: true });

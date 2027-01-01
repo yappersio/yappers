@@ -11,6 +11,8 @@ import { readChatPreferences } from "../../features/groups/chatPreferences";
 // delivers. Do Not Disturb silences the delivery, not the load. A `full` invalidation names no
 // conversation, so once a run of them is over the watcher looks at each conversation it already
 // watches, a few at a time and the newest first; what was read or told before is not told again.
+// A reader who has the conversation open at old history keeps that place: the newest page is then
+// read beside the store.
 
 import type { InvalidationScope } from "../../bridge/stateEvents";
 import { conversationKey } from "../../features/messages/conversationStore";
@@ -43,11 +45,13 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
     const key = conversationKey(context.accountId, peerAccountId);
     const entry = deps.conversations.getState().entries[key];
     if (!context.active() || account === null || entry === undefined) return;
+    const newestPage = entry.window.mode === "archive" ? await deps.fetchDirectMessages(peerAccountId) : entry;
+    if (!context.active()) return;
     const result = detectNewDirectMessages({
       seen: seen.get(peerAccountId),
-      messages: entry.messages,
-      readThroughSeq: entry.readThroughSeq,
-      readThroughCreatedAtMs: entry.readThroughCreatedAtMs,
+      messages: newestPage.messages,
+      readThroughSeq: newestPage.readThroughSeq,
+      readThroughCreatedAtMs: newestPage.readThroughCreatedAtMs,
       startedAtMs: context.startedAtMs,
     });
     if (result.seen !== undefined) {
