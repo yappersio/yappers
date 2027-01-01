@@ -191,7 +191,6 @@ export function ControlGrantDialogView({
         </>
       }
     >
-      <p data-part="control-warning">{text.controlRequestBody}</p>
       <p data-part="control-identity">
         {contact === true && <BadgeCheck size={16} aria-hidden="true" />}
         {contact === true ? text.controlContact : text.controlNotContact}
