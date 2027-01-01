@@ -1,6 +1,7 @@
 //! Fixed-mode receive scheduling coalesces waiters onto one active opportunity.
 //! A full page continues while it made progress; turns that made none stop after `MAX_TURNS`.
-//! One account deadline retries retained local ciphertext.
+//! One account deadline retries retained local ciphertext without network; the desktop's
+//! rechecks have their own deadline and ask the mailboxes.
 use super::*;
 use std::future::pending;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
@@ -8,6 +9,8 @@ const MAX_TURNS: usize = 8;
 /// Extra mailbox checks after a start, reconnect or foreground: a sender whose direct dial just
 /// missed this device left its message in the mailbox.
 const START_RECHECKS: [Duration; 2] = [Duration::from_secs(30), Duration::from_secs(90)];
+/// How soon a local replay is tried alone after the run that should have covered it failed.
+pub(super) const LOCAL_REPLAY_RETRY: Duration = Duration::from_secs(1);
 
 pub(super) async fn run<W: ReceiveWork>(
     work: Arc<W>,
@@ -32,8 +35,9 @@ pub(super) async fn run<W: ReceiveWork>(
     let mut next_waiters: Vec<Reply> = Vec::new();
     let mut turns = 1;
     let mut rerun = None;
-    let mut continuation = None;
+    let mut continuation: Option<(Instant, MailboxPollTrigger)> = None;
     let mut local_due: Option<Instant> = None;
+    let mut recheck_due: Option<Instant> = None;
     let mut rechecks = START_RECHECKS.iter();
     let mut last_checked_at_ms = 0_u64;
     snapshots.send_replace(Some(MailboxPollRuntimeSnapshot {
@@ -59,20 +63,20 @@ pub(super) async fn run<W: ReceiveWork>(
                         if waiters.len() + next_waiters.len() == COMMAND_CAPACITY { let _ = reply.send(Err(MailboxPollRuntimeError::RuntimeBusy)); continue; }
                         next_waiters.push(reply);
                     }
+                    if matches!(
+                        requested,
+                        MailboxPollTrigger::Startup
+                            | MailboxPollTrigger::Reconnect
+                            | MailboxPollTrigger::Foreground
+                    ) {
+                        rechecks = START_RECHECKS.iter();
+                        recheck_due = None;
+                    }
                     if active.is_none() {
                         turns = 1;
                         rerun = None;
                         continuation = None;
-                        local_due = None;
                         trigger = requested;
-                        if matches!(
-                            trigger,
-                            MailboxPollTrigger::Startup
-                                | MailboxPollTrigger::Reconnect
-                                | MailboxPollTrigger::Foreground
-                        ) {
-                            rechecks = START_RECHECKS.iter();
-                        }
                         waiters.append(&mut next_waiters);
                         active = Some(start(Arc::clone(&work), trigger));
                         snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running, last_checked_at_ms }));
@@ -81,7 +85,7 @@ pub(super) async fn run<W: ReceiveWork>(
                 None => { drop(active.take()); break; }
             },
             result = completed(&mut active), if active.is_some() => {
-                active = None;
+                let began = active.take().map(|active| active.1);
                 let outcome = match result {
                     Ok(Ok(report)) => Ok(report),
                     Ok(Err(error)) => Err(MailboxPollRuntimeError::Inbox(Arc::new(error))),
@@ -91,6 +95,15 @@ pub(super) async fn run<W: ReceiveWork>(
                     if matches!(error.as_ref(), MailboxInboxError::Busy)
                         || matches!(error.as_ref(), MailboxInboxError::Fetch(fetch)
                             if matches!(fetch.as_ref(), crate::mailbox::fetch::FetchError::Busy)));
+                // Every run replays the local ciphertext due when it began. A network run that
+                // ended before its replay hands that deadline to a run of its own.
+                if local_due.is_some_and(|due| began.is_some_and(|began| due <= began)) {
+                    let replayed = outcome.as_ref().is_ok_and(|report| {
+                        !report.bounded_stop || report.retry_after_ms.is_some()
+                    });
+                    local_due = (trigger.uses_network() && !replayed)
+                        .then(|| Instant::now() + LOCAL_REPLAY_RETRY);
+                }
                 if let Ok(report) = &outcome
                     && let Some(delay) = report.retry_after_ms {
                         let due = Instant::now() + Duration::from_millis(delay.max(1000));
@@ -111,7 +124,9 @@ pub(super) async fn run<W: ReceiveWork>(
                         _ => None,
                     }
                 } else { None };
-                if rerun.is_some()
+                if rerun.is_none() && !trigger.uses_network() && continuation.is_some() {
+                    // The network run still waiting replays local ciphertext too.
+                } else if rerun.is_some()
                     || (full && progressed)
                     || (turns < MAX_TURNS && (busy || full || retry.is_some()))
                 {
@@ -124,13 +139,13 @@ pub(super) async fn run<W: ReceiveWork>(
                     } else {
                         retry.unwrap_or(0)
                     };
-                    continuation = Some(Instant::now() + Duration::from_millis(delay));
+                    continuation = Some((Instant::now() + Duration::from_millis(delay), trigger));
                 } else { rerun = None; }
-                if continuation.is_none() && config.schedule == MailboxFetchSchedule::Desktop
+                if continuation.is_none() && recheck_due.is_none()
+                    && config.schedule == MailboxFetchSchedule::Desktop
                     && let Some(delay) = rechecks.next()
                 {
-                    let due = Instant::now() + *delay;
-                    local_due = Some(local_due.map_or(due, |old| old.min(due)));
+                    recheck_due = Some(Instant::now() + *delay);
                 }
                 last_checked_at_ms = hub_core::time::unix_now_ms_saturating();
                 let snapshot = MailboxPollRuntimeSnapshot { trigger, outcome: match &outcome {
@@ -145,36 +160,36 @@ pub(super) async fn run<W: ReceiveWork>(
                     let _ = waiter.send(outcome.clone());
                 }
             },
-            _ = deadline(continuation), if active.is_none() && continuation.is_some() => {
-                continuation = None;
+            _ = deadline(continuation.map(|(at, _)| at)), if active.is_none() && continuation.is_some() => {
                 if let Some(requested) = rerun.take() {
                     trigger = requested;
                     turns = 1;
-                    if matches!(
-                        trigger,
-                        MailboxPollTrigger::Startup
-                            | MailboxPollTrigger::Reconnect
-                            | MailboxPollTrigger::Foreground
-                    ) {
-                        rechecks = START_RECHECKS.iter();
-                    }
+                } else {
+                    if let Some((_, waiting)) = continuation { trigger = waiting; }
+                    turns += 1;
                 }
-                else { turns += 1; }
+                continuation = None;
                 waiters.append(&mut next_waiters);
                 active = Some(start(Arc::clone(&work), trigger));
                 snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running, last_checked_at_ms }));
             },
-            _ = deadline(local_due), if active.is_none() && local_due.is_some() => {
-                local_due = None;
-                turns = 1;
-                trigger = MailboxPollTrigger::Due;
+            _ = deadline(earliest(local_due, recheck_due)), if active.is_none() && (local_due.is_some() || recheck_due.is_some()) => {
+                if recheck_due.is_some_and(|due| due <= Instant::now()) {
+                    recheck_due = None;
+                    continuation = None;
+                    turns = 1;
+                    trigger = MailboxPollTrigger::Recheck;
+                } else {
+                    // A network retry still waiting keeps its count of turns.
+                    if continuation.is_none() { turns = 1; }
+                    trigger = MailboxPollTrigger::Due;
+                }
                 active = Some(start(Arc::clone(&work), trigger));
                 snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running, last_checked_at_ms }));
             },
             _ = backstop(&mut timer) => if active.is_none() {
                 turns = 1;
                 continuation = None;
-                local_due = None;
                 trigger = MailboxPollTrigger::Interval;
                 active = Some(start(Arc::clone(&work), trigger));
                 snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running, last_checked_at_ms }));
@@ -182,20 +197,30 @@ pub(super) async fn run<W: ReceiveWork>(
         }
     }
 }
+fn earliest(one: Option<Instant>, other: Option<Instant>) -> Option<Instant> {
+    one.into_iter().chain(other).min()
+}
 async fn deadline(at: Option<Instant>) {
     match at {
         Some(at) => tokio::time::sleep_until(at).await,
         None => pending().await,
     }
 }
-struct Active(JoinHandle<Result<MailboxPollReport, MailboxInboxError>>);
+/// One running opportunity and when it began.
+struct Active(
+    JoinHandle<Result<MailboxPollReport, MailboxInboxError>>,
+    Instant,
+);
 impl Drop for Active {
     fn drop(&mut self) {
         self.0.abort();
     }
 }
 fn start<W: ReceiveWork>(work: Arc<W>, trigger: MailboxPollTrigger) -> Active {
-    Active(tokio::spawn(async move { work.receive(trigger).await }))
+    Active(
+        tokio::spawn(async move { work.receive(trigger).await }),
+        Instant::now(),
+    )
 }
 async fn completed(
     active: &mut Option<Active>,

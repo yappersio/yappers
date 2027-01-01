@@ -1,12 +1,16 @@
 //! Observable scheduling, startup and cancellation bounds with no sockets or storage.
 #![allow(clippy::unwrap_used)]
 use super::*;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering},
+};
 use tokio::sync::Notify;
 mod startup;
 
 struct Work {
     calls: AtomicUsize,
+    triggers: Mutex<Vec<MailboxPollTrigger>>,
     active: Arc<AtomicUsize>,
     gate: Option<Arc<Notify>>,
     full: AtomicBool,
@@ -20,6 +24,7 @@ impl Work {
     fn new(blocked: bool) -> Arc<Self> {
         Arc::new(Self {
             calls: AtomicUsize::new(0),
+            triggers: Mutex::new(Vec::new()),
             active: Arc::new(AtomicUsize::new(0)),
             gate: blocked.then(|| Arc::new(Notify::new())),
             full: AtomicBool::new(false),
@@ -29,6 +34,10 @@ impl Work {
             network_retry_after_ms: AtomicU64::new(0),
             failures: AtomicUsize::new(0),
         })
+    }
+    /// What began each opportunity so far, in order.
+    fn triggers(&self) -> Vec<MailboxPollTrigger> {
+        self.triggers.lock().unwrap().clone()
     }
 }
 struct Active(Arc<AtomicUsize>);
@@ -43,9 +52,10 @@ impl ReceiveWork for Work {
     }
     async fn receive(
         &self,
-        _trigger: MailboxPollTrigger,
+        trigger: MailboxPollTrigger,
     ) -> Result<MailboxPollReport, MailboxInboxError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.triggers.lock().unwrap().push(trigger);
         self.active.fetch_add(1, Ordering::SeqCst);
         let _active = Active(Arc::clone(&self.active));
         if let Some(gate) = &self.gate {
@@ -60,9 +70,10 @@ impl ReceiveWork for Work {
         {
             return Err(crate::mailbox::fetch::FetchError::Deadline.into());
         }
+        let stores = if trigger.uses_network() { 2 } else { 0 };
         Ok(MailboxPollReport {
-            stores_selected: 2,
-            stores_connected: 2,
+            stores_selected: stores,
+            stores_connected: stores,
             items: self.items.load(Ordering::SeqCst),
             bodies: 1,
             acknowledged: 0,
@@ -324,8 +335,17 @@ async fn desktop_rechecks_shortly_after_startup_without_an_external_trigger() {
     settle().await;
     assert_eq!(work.calls.load(Ordering::SeqCst), 3);
     assert_eq!(
-        runtime.subscribe().borrow().unwrap().trigger,
-        MailboxPollTrigger::Due
+        work.triggers(),
+        [
+            MailboxPollTrigger::Startup,
+            MailboxPollTrigger::Recheck,
+            MailboxPollTrigger::Recheck,
+        ]
+    );
+    let last = runtime.subscribe().borrow().unwrap();
+    assert!(
+        matches!(last.outcome, MailboxPollRuntimeOutcome::Completed(report) if report.stores_connected > 0),
+        "a recheck asks the mailboxes"
     );
     tokio::time::advance(Duration::from_secs(160)).await;
     settle().await;
@@ -333,6 +353,163 @@ async fn desktop_rechecks_shortly_after_startup_without_an_external_trigger() {
         work.calls.load(Ordering::SeqCst),
         3,
         "no further re-check before the 300 s backstop"
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+async fn started(work: &Arc<Work>, schedule: MailboxFetchSchedule) -> MailboxPollRuntime {
+    let mut runtime =
+        MailboxPollRuntime::spawn_work(Arc::clone(work), MailboxPollRuntimeConfig { schedule })
+            .unwrap();
+    runtime.wait_startup().await.unwrap();
+    settle().await;
+    runtime
+}
+
+/// Lets the opportunity held at the gate finish.
+async fn release(work: &Arc<Work>) {
+    work.gate.as_ref().unwrap().notify_waiters();
+    settle().await;
+}
+
+async fn pass(time: Duration) {
+    tokio::time::advance(time).await;
+    settle().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_recheck_due_with_a_local_replay_makes_one_network_run() {
+    let work = Work::new(false);
+    work.retry_after_ms.store(30_000, Ordering::SeqCst);
+    let runtime = started(&work, MailboxFetchSchedule::Desktop).await;
+    pass(Duration::from_secs(30)).await;
+    assert_eq!(
+        work.triggers(),
+        [MailboxPollTrigger::Startup, MailboxPollTrigger::Recheck]
+    );
+    pass(Duration::from_secs(89)).await;
+    assert_eq!(work.triggers().len(), 2, "the replay was covered");
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_local_replay_stays_local_and_moves_no_recheck() {
+    let work = Work::new(false);
+    work.retry_after_ms.store(10_000, Ordering::SeqCst);
+    let runtime = started(&work, MailboxFetchSchedule::Desktop).await;
+    pass(Duration::from_secs(10)).await;
+    assert_eq!(
+        work.triggers(),
+        [MailboxPollTrigger::Startup, MailboxPollTrigger::Due]
+    );
+    pass(Duration::from_secs(20)).await;
+    assert_eq!(
+        work.triggers(),
+        [
+            MailboxPollTrigger::Startup,
+            MailboxPollTrigger::Due,
+            MailboxPollTrigger::Recheck,
+        ],
+        "the recheck keeps its own deadline"
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reconnect_starts_the_rechecks_anew_even_behind_another_wake() {
+    let work = Work::new(true);
+    let runtime = started(&work, MailboxFetchSchedule::Desktop).await;
+    release(&work).await;
+    pass(Duration::from_secs(30)).await;
+    release(&work).await;
+    pass(Duration::from_secs(90)).await;
+    // The last recheck still runs: the reconnect queues behind it, then a manual wake.
+    let handle = runtime.push_handle();
+    handle.trigger(MailboxPollTrigger::Reconnect).unwrap();
+    handle.trigger(MailboxPollTrigger::Manual).unwrap();
+    settle().await;
+    release(&work).await;
+    pass(Duration::from_millis(1)).await;
+    release(&work).await;
+    assert_eq!(
+        work.triggers(),
+        [
+            MailboxPollTrigger::Startup,
+            MailboxPollTrigger::Recheck,
+            MailboxPollTrigger::Recheck,
+            MailboxPollTrigger::Manual,
+        ]
+    );
+    pass(Duration::from_secs(30)).await;
+    release(&work).await;
+    pass(Duration::from_secs(90)).await;
+    assert_eq!(
+        work.triggers()[4..],
+        [MailboxPollTrigger::Recheck, MailboxPollTrigger::Recheck]
+    );
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_explicit_fetch_keeps_a_local_replay_that_is_not_due_yet() {
+    let work = Work::new(false);
+    work.retry_after_ms.store(3_000, Ordering::SeqCst);
+    let runtime = started(&work, MailboxFetchSchedule::Phone).await;
+    pass(Duration::from_secs(1)).await;
+    runtime.poll_now().await.unwrap();
+    pass(Duration::from_secs(2)).await;
+    assert_eq!(
+        work.triggers(),
+        [
+            MailboxPollTrigger::Startup,
+            MailboxPollTrigger::Manual,
+            MailboxPollTrigger::Due,
+        ]
+    );
+    pass(Duration::from_secs(86_400)).await;
+    assert_eq!(work.triggers().len(), 3, "a phone never polls");
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_fetch_hands_the_local_replay_it_covered_back_once() {
+    let work = Work::new(false);
+    work.foreground.store(false, Ordering::SeqCst);
+    work.retry_after_ms.store(3_000, Ordering::SeqCst);
+    let runtime = started(&work, MailboxFetchSchedule::Phone).await;
+    // The wake and the deadline are both ready when the actor runs next; the wake goes first.
+    work.failures.store(2, Ordering::SeqCst);
+    runtime
+        .push_handle()
+        .trigger(MailboxPollTrigger::Manual)
+        .unwrap();
+    pass(Duration::from_secs(3)).await;
+    assert_eq!(
+        work.triggers(),
+        [MailboxPollTrigger::Startup, MailboxPollTrigger::Manual]
+    );
+    pass(run::LOCAL_REPLAY_RETRY).await;
+    assert_eq!(work.triggers()[2..], [MailboxPollTrigger::Due]);
+    pass(Duration::from_secs(86_400)).await;
+    assert_eq!(work.triggers().len(), 3, "a failed local run never loops");
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_local_replay_leaves_a_waiting_network_retry_on_the_network() {
+    let work = Work::new(false);
+    work.retry_after_ms.store(2_000, Ordering::SeqCst);
+    work.network_retry_after_ms.store(5_000, Ordering::SeqCst);
+    let runtime = started(&work, MailboxFetchSchedule::Phone).await;
+    pass(Duration::from_secs(2)).await;
+    pass(Duration::from_secs(3)).await;
+    assert_eq!(
+        work.triggers(),
+        [
+            MailboxPollTrigger::Startup,
+            MailboxPollTrigger::Due,
+            MailboxPollTrigger::Startup,
+        ]
     );
     runtime.shutdown().await.unwrap();
 }

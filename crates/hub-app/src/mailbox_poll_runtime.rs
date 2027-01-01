@@ -63,8 +63,16 @@ pub enum MailboxPollTrigger {
     Reconnect,
     /// Current authority or configuration changed on the same endpoint/device.
     Configuration,
-    /// Retained local ciphertext reached its retry deadline.
+    /// Retained local ciphertext reached its retry deadline; the only run without network.
     Due,
+    /// A later desktop check that follows a start, reconnect or foreground.
+    Recheck,
+}
+impl MailboxPollTrigger {
+    /// Whether an opportunity begun by this trigger asks the mailboxes.
+    const fn uses_network(self) -> bool {
+        !matches!(self, Self::Due)
+    }
 }
 /// Receive observations contain no user-level Delivered/Read promise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -298,7 +306,7 @@ impl ReceiveWork for AccountWork {
         trigger: MailboxPollTrigger,
     ) -> Result<MailboxPollReport, MailboxInboxError> {
         self.inbox
-            .fetch_with(&self.endpoint, trigger != MailboxPollTrigger::Due)
+            .fetch_with(&self.endpoint, trigger.uses_network())
             .await
     }
 }
