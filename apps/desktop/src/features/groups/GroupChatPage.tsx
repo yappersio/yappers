@@ -67,6 +67,14 @@ export function GroupChatPage({ accountId, contacts, localName }: {
   const mobile = isMobileRuntime(), contextColumn = useContextColumn();
   const openDetails = () => { setSheet(true); if (mobile) contextColumn.reveal(); };
   const closeDetails = () => { setSheet(false); if (mobile) contextColumn.hide(); };
+  // The gate took the page: the details and a jump still on its way do not wait behind it.
+  useEffect(() => {
+    if (!lockedGroup) return;
+    ++jumpGeneration.current;
+    setHighlight(null);
+    setSheet(false);
+    if (mobile && contextColumn.shown) contextColumn.hide();
+  }, [lockedGroup]);
   // A phone's drawer also closes by an outside tap or back: the sheet goes with it.
   useEffect(() => { if (mobile && !contextColumn.shown) setSheet(false); },
     [mobile, contextColumn.shown]);
@@ -86,7 +94,7 @@ export function GroupChatPage({ accountId, contacts, localName }: {
     }, () => { if (live) setFailed(true); });
     return () => { live = false; };
   }, [accountId, groupId, data.groups]);
-  useScopedRouteQuerySync(scopedSpaceQueryStore, info && !info.syncing && !info.archived ?
+  useScopedRouteQuerySync(scopedSpaceQueryStore, info && !info.syncing && !info.archived && !lockedGroup ?
     { kind: "channel", spaceId: info.groupId, channelId: info.textChannelId } : { kind: "none" });
   useEffect(() => {
     if (!info || info.syncing || info.archived || !channels) return;
@@ -119,10 +127,10 @@ export function GroupChatPage({ accountId, contacts, localName }: {
   useEffect(() => {
     const request = (routeLocation.state as { jumpToOperationId?: unknown } | null)?.jumpToOperationId;
     if (typeof request !== "string" || !/^[a-f0-9]{64}$/.test(request) || !info || info.syncing || info.archived
-      || consumedRouteJump.current === `${routeLocation.key}:${request}`) return;
+      || lockedGroup || consumedRouteJump.current === `${routeLocation.key}:${request}`) return;
     consumedRouteJump.current = `${routeLocation.key}:${request}`;
     void jump(request);
-  }, [routeLocation, info?.groupId, info?.syncing, info?.archived, jump]);
+  }, [routeLocation, info?.groupId, info?.syncing, info?.archived, jump, lockedGroup]);
   async function join(video = false) {
     if (!info || busy) return;
     setBusy(true);
@@ -204,7 +212,7 @@ export function GroupChatPage({ accountId, contacts, localName }: {
           onHighlightEnd={() => setHighlight(null)} composerRef={composer} />}
       </>}
     </section>
-    {sheet && info && <GroupInfoSheet key={`${accountId}:${info.groupId}`} accountId={accountId}
+    {sheet && info && !locked && <GroupInfoSheet key={`${accountId}:${info.groupId}`} accountId={accountId}
       info={info} contacts={contacts} members={members ?? []} localName={localName} naming={naming}
       onShow={jump} onClose={closeDetails} />}
   </SpaceReplyJumpProvider>;

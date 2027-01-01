@@ -1,6 +1,7 @@
 import type { ContactSnapshot } from "../../../bridge/backend";
 import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../../bridge/scopedSpacesBridge";
 import type { GroupInfo } from "../../../bridge/groupsBridge";
+import type { ChatKey } from "../../groups/chatModel";
 import type { ConversationSource, RoomSource } from "../model/types";
 
 export function underlyingSource(source: RoomSource): Exclude<RoomSource, { kind: "pins" | "files" }> {
@@ -14,6 +15,12 @@ export function scopedSourceIds(source: RoomSource): { spaceId: string; channelI
 export function conversationSource(source: RoomSource): ConversationSource | null {
   const target = underlyingSource(source);
   return target.kind === "dm" || target.kind === "group" || target.kind === "channel" ? target : null;
+}
+/** The chat-lock key of what `source` shows, or null where nothing can be locked. */
+export function lockableChat(source: RoomSource): ChatKey | null {
+  const target = underlyingSource(source);
+  if (target.kind === "dm") return `dm:${target.peerId}`;
+  return target.kind === "group" ? `group:${target.groupId}` : null;
 }
 export type SourceAvailability = "ready" | "loading" | "blocked" | "unavailable";
 /** Unknown/loading membership is distinct from authoritative revocation. */

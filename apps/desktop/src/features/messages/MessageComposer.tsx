@@ -66,6 +66,7 @@ import {
 import { PollCreateDialog, type NewPoll } from "../messageBody/PollCreateDialog";
 import { sendDirectPoll } from "../../bridge/backend";
 import { appLockCovers } from "../lock/appLockStore";
+import { chatLockHiddenFor, chatLockStore } from "../chatLock/chatLockStore";
 
 import { dmDraftKey } from "./dmDrafts";
 import { directTextSendFlow } from "./directTextSend";
@@ -243,7 +244,9 @@ export function MessageComposer({
     () => ({
       target: { kind: "dm", peerAccountId },
       held: () => dmTray.store.getState().trays[dmTrayKey(target)]?.selection?.files.length ?? 0,
-      adopt: (stage) => dmTray.adopt(target, stage),
+      // Files still being read when the chat locked stay out of its tray.
+      adopt: (stage) => chatLockHiddenFor(chatLockStore.getState(), `dm:${peerAccountId}`)
+        ? Promise.resolve("busy") : dmTray.adopt(target, stage),
     }),
     [peerAccountId, target],
   );
@@ -379,11 +382,11 @@ export function MessageComposer({
     if (withFiles) {
       if (tooLarge || asking.current || shown.pending.length) return;
       const held = dmTray.store.getState().trays[dmTrayKey(target)]?.selection ?? null;
+      if (held === null) return;
       const submitted = taken;
       asking.current = true;
       // A file whose details cannot be removed goes only if the sender agrees.
-      void (held === null ? Promise.resolve("send" as const)
-        : askAboutUnstrippedAttachments(confirm, composerText.unstrippedAttachments, { kind: "directMessage", peerAccountId }, held))
+      void askAboutUnstrippedAttachments(confirm, composerText.unstrippedAttachments, { kind: "directMessage", peerAccountId }, held)
         .then((unstripped) => {
           if (unstripped === "cancel") return;
           const queue = directSendQueue.store.getState();
@@ -391,7 +394,8 @@ export function MessageComposer({
             if (currentKey.current === key) setNotice(composerText.attachmentWaiting);
             return;
           }
-          return dmTray.send(target, async files => {
+          // Files that changed meanwhile were never looked at: they wait for the next Send.
+          return dmTray.send(target, held, async files => {
             if (unstripped === "sendAnyway") files = { ...files, selection: { ...files.selection, allowUnstripped: true } };
             await sendDirectFiles({ accountId, peerAccountId, files, ...answered }, submitted.trim());
             if (reply !== null && composerReplies.store.getState().replies[key] === reply) composerReplies.clear(key);

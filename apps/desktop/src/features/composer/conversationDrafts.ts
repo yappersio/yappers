@@ -55,8 +55,13 @@ export interface ConversationDrafts {
   accept(key: string, id: string): void;
   /** The submission was refused: it and every later one become draft text again. */
   release(key: string, id: string, resolved?: readonly SpaceReference[]): void;
-  /** Drops the conversation's draft (a locked chat purged), whatever it holds. */
+  /**
+   * Drops the conversation's draft, whatever it holds. A submission still waiting to be kept goes on
+   * to the device, and is not draft text again when it is refused.
+   */
   forget(key: string): void;
+  /** Drops every draft whose key starts with `prefix`, as `forget` does. */
+  forgetUnder(prefix: string): void;
 }
 
 const EMPTY: ConversationDraft = { ...EMPTY_DRAFT, pending: [] };
@@ -101,12 +106,26 @@ let submissionCounter = 0;
 export function createConversationDrafts(): ConversationDrafts {
   const drafts = new Map<string, ConversationDraft>();
   const listeners = new Map<string, Set<() => void>>();
+  /** Submissions whose draft was forgotten before the device kept them, oldest first. */
+  const detached = new Map<string, readonly string[]>();
+
+  function setDetached(key: string, ids: readonly string[]) {
+    if (ids.length === 0) detached.delete(key);
+    else detached.set(key, ids);
+  }
 
   const read = (key: string) => drafts.get(key) ?? EMPTY;
   function write(key: string, next: ConversationDraft) {
     if (next.text.length > 0) drafts.set(key, next);
     else drafts.delete(key);
     for (const listener of [...(listeners.get(key) ?? [])]) listener();
+  }
+
+  function forget(key: string) {
+    const current = drafts.get(key);
+    if (current === undefined) return;
+    setDetached(key, [...(detached.get(key) ?? []), ...current.pending.map((lock) => lock.id)]);
+    write(key, EMPTY);
   }
 
   function type(key: string, next: string): boolean {
@@ -165,8 +184,10 @@ export function createConversationDrafts(): ConversationDrafts {
       write(key, { ...current, text: locked, pending: [...current.pending, { id, end: locked.length }] });
       return { id, text, draft: free };
     },
-    isPending: (key, id) => read(key).pending.some((lock) => lock.id === id),
+    isPending: (key, id) =>
+      detached.get(key)?.includes(id) === true || read(key).pending.some((lock) => lock.id === id),
     accept(key, id) {
+      setDetached(key, (detached.get(key) ?? []).filter((held) => held !== id));
       const current = read(key);
       const index = current.pending.findIndex((lock) => lock.id === id);
       if (index < 0) return;
@@ -186,6 +207,13 @@ export function createConversationDrafts(): ConversationDrafts {
     },
     release(key, id, resolved) {
       const current = read(key);
+      const gone = detached.get(key) ?? [];
+      if (gone.includes(id)) {
+        // Its text stays forgotten; every later submission, which may not overtake it, is refused too.
+        setDetached(key, gone.slice(0, gone.indexOf(id)));
+        id = current.pending[0]?.id ?? id;
+        resolved = undefined;
+      }
       const index = current.pending.findIndex((lock) => lock.id === id);
       if (index < 0) return;
       const lastEnd = lockedLength(current);
@@ -209,9 +237,9 @@ export function createConversationDrafts(): ConversationDrafts {
       }
       write(key, { ...current, text, references, pending });
     },
-    forget(key) {
-      if (!drafts.has(key)) return;
-      write(key, EMPTY);
+    forget,
+    forgetUnder(prefix) {
+      for (const key of [...drafts.keys()]) if (key.startsWith(prefix)) forget(key);
     },
   };
 }

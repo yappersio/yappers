@@ -33,6 +33,8 @@ export interface ComposerReplies {
   begin(key: string, reply: ComposerReply): boolean;
   /** Drops the reply waiting in `key`, if any. */
   clear(key: string): void;
+  /** Drops every reply waiting in a conversation whose key starts with `prefix`. */
+  clearUnder(prefix: string): void;
   /** A composer that takes replies for `key` is mounted; returns the call that says it is gone. */
   attach(key: string): () => void;
 }
@@ -62,6 +64,11 @@ export function createComposerReplies(limit: number = MAX_KEPT_REPLIES): Compose
     clear(key) {
       if (store.getState().replies[key] === undefined) return;
       store.setState((state) => ({ replies: without(state.replies, key) }));
+    },
+    clearUnder(prefix) {
+      for (const key of Object.keys(store.getState().replies)) {
+        if (key.startsWith(prefix)) store.setState((state) => ({ replies: without(state.replies, key) }));
+      }
     },
     attach(key) {
       store.setState((state) => ({ taking: { ...state.taking, [key]: (state.taking[key] ?? 0) + 1 } }));

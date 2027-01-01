@@ -1,16 +1,20 @@
-// #173: keeps `chatLockStore` on the backend's `chat-lock-changed` events, drops the local
-// traces of a closed session's chats as soon as the session closes (the backend also redacts every
-// read, so this is the webview's own copy, not the guarantee), and tells the host of real input
-// while the Locked view is open so its idle close counts from a person, not a background read.
+// #173: keeps `chatLockStore` on the backend's `chat-lock-changed` events, and reads the status
+// again when the window comes back while the session looks open, so a close whose event never came
+// still hides the chats. It drops the local traces of every chat that becomes hidden, whoever
+// applied the status (the backend also redacts every read, so this is the webview's own copy, not
+// the guarantee), and tells the host of real input while the Locked view is open so its idle close
+// counts from a person, not a background read.
 
-import { closeChatLock, followChatLock, touchChatLock } from "../../bridge/chatLockBridge";
+import { closeChatLock, followChatLock, getChatLockStatus, touchChatLock } from "../../bridge/chatLockBridge";
 import type { ChatKey } from "../groups/chatModel";
 import { ACTIVITY_EVENTS } from "../lock/idleTimer";
 import { purgeChatLockTraces } from "./chatLockPurge";
-import { chatLockStore } from "./chatLockStore";
+import { chatLockHiddenFor, chatLockStore } from "./chatLockStore";
 
 /** One input at most this often reaches the host; the host's limit is minutes. */
 const TOUCH_GAP_MS = 60_000;
+/** One return of the window can say so twice (shown, then focused): one read answers both. */
+const RETURN_GAP_MS = 1_000;
 
 /** Starts following the lock for `accountId`; the returned stop ends the follower. */
 export function startChatLockRuntime(accountId: string): () => void {
@@ -25,15 +29,39 @@ export function startChatLockRuntime(accountId: string): () => void {
   for (const type of ACTIVITY_EVENTS) {
     window.addEventListener(type, onInput, { capture: true, passive: true });
   }
-  const stopFollowing = followChatLock((status) => {
-    const previous = chatLockStore.getState().session;
-    chatLockStore.getState().applyStatus(status);
-    if (!status.sessionOpen && previous !== null) {
-      purgeChatLockTraces(accountId, new Set(previous.chats));
-    }
+  let stopped = false;
+  let reading = false;
+  let lastRead = Number.NEGATIVE_INFINITY;
+  const onReturn = () => {
+    if (document.visibilityState !== "visible") return;
+    if (chatLockStore.getState().status?.sessionOpen !== true) return;
+    const now = Date.now();
+    if (reading || now - lastRead < RETURN_GAP_MS) return;
+    reading = true;
+    lastRead = now;
+    void getChatLockStatus()
+      .then((status) => {
+        if (!stopped) chatLockStore.getState().applyStatus(status);
+      }, () => undefined)
+      .finally(() => { reading = false; });
+  };
+  window.addEventListener("focus", onReturn);
+  document.addEventListener("visibilitychange", onReturn);
+  const stopPurging = chatLockStore.subscribe((state, before) => {
+    // The first status hides chats nothing was shown of yet.
+    if (before.status === null || state.status === before.status) return;
+    const hidden = (state.status?.locked ?? []).filter(
+      (key) => chatLockHiddenFor(state, key) && !chatLockHiddenFor(before, key),
+    );
+    if (hidden.length > 0) purgeChatLockTraces(accountId, new Set(hidden));
   });
+  const stopFollowing = followChatLock((status) => chatLockStore.getState().applyStatus(status));
   return () => {
+    stopped = true;
     for (const type of ACTIVITY_EVENTS) window.removeEventListener(type, onInput, true);
+    window.removeEventListener("focus", onReturn);
+    document.removeEventListener("visibilitychange", onReturn);
+    stopPurging();
     stopFollowing();
   };
 }

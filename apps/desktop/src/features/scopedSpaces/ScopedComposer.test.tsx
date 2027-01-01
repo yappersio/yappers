@@ -16,10 +16,9 @@ import {
   releaseScopedComposerSelection,
   setScopedComposerSelection,
   ScopedComposer,
-  scopedDraftKey,
 } from "./ScopedComposer";
 import { discardScopedAttachmentSelection, pickScopedAttachments } from "./scopedAttachmentActions";
-import { scopedChannelSource } from "./scopedSendQueue";
+import { scopedChannelSource, scopedDraftKey } from "./scopedSendQueue";
 
 vi.mock("./scopedAttachmentActions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./scopedAttachmentActions")>()),

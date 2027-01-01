@@ -138,3 +138,15 @@ describe("a text send", () => {
     expect(text()).toBe("");
   });
 });
+
+it("keeps a message sent just before its conversation's draft was forgotten", async () => {
+  const { drafts, sends, flow, kept, text, type } = setup();
+  const check = deferred<boolean>();
+  type("on its way");
+  const sending = sends.send(flow({ check: () => check.promise }));
+  drafts.forget(KEY);
+  check.resolve(true);
+  expect(await sending).toBe("sent");
+  expect(kept.map(([, sent]) => sent)).toEqual(["on its way"]);
+  expect(text()).toBe("");
+});

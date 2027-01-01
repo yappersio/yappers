@@ -30,6 +30,8 @@ import { useWorkspaceShortcuts } from "./shortcuts/useWorkspaceShortcuts";
 import type { WorkspaceCommand } from "./shortcuts/commands";
 import { useWorkspaceCatalogue } from "./sources/catalogue";
 import { WorkspaceSourceInspector } from "./sources/WorkspaceSourceTools";
+import { lockableChat } from "./sources/sourceModel";
+import { useChatLockHides } from "../chatLock/chatLockStore";
 import { useWorkspaceOnScreen } from "./sources/WorkspaceSourceContent";
 import { useWorkspaceGestures } from "./input/useWorkspaceGestures";
 import { useActiveCallOwner } from "../calls/useCallMedia";
@@ -445,6 +447,8 @@ export function WorkspaceRoute(props: Props) {
 
   const inspectorWindow = inspector === null ? undefined : workspace.windows[inspector.id];
   const inspectorSource = inspectorWindow === undefined ? null : shownSource(inspectorWindow.source);
+  const inspectorLocked = useChatLockHides(inspectorSource === null ? null : lockableChat(inspectorSource));
+  useEffect(() => { if (inspectorLocked) setInspector(null); }, [inspectorLocked]);
   if (isMobileRuntime()) return <p className="workspace-desktop-only">{text.desktopOnly}</p>;
   if (!ready) return null;
   // The parked windows and the arrange mode live in the column (or its rail), never over a window's
@@ -539,7 +543,7 @@ export function WorkspaceRoute(props: Props) {
       <span className="workspace-sr" aria-live="polite">{announcement}</span>
     </main>
     {appearance && appearanceTarget && layoutDocument?.accountId === props.accountId && <ContextSlot title={messages.messages.appearanceTitle}><MessagesAppearanceInspector key={appearance.sessionId} document={layoutDocument} sessionId={appearance.sessionId} target={appearanceTarget} onClose={closeAppearance} /></ContextSlot>}
-    {inspector && inspectorSource && <ContextSlot title={text[inspector.kind]}><WorkspaceSourceInspector source={inspectorSource} accountId={props.accountId} contacts={props.contacts} onSnapshot={props.onSnapshot} kind={inspector.kind} onClose={closeInspector} onOpenSource={openConversationSource} /></ContextSlot>}
+    {inspector && inspectorSource && !inspectorLocked && <ContextSlot title={text[inspector.kind]}><WorkspaceSourceInspector source={inspectorSource} accountId={props.accountId} contacts={props.contacts} onSnapshot={props.onSnapshot} kind={inspector.kind} onClose={closeInspector} onOpenSource={openConversationSource} /></ContextSlot>}
     {menu && <HubContextMenuLayer label={menu.id ? title(menu.id) : workspace.name} items={menuItems} position={menu.position} anchor={menu.anchor} onClose={() => setMenu(null)} focusFallback={() => stage.current} />}
     <HubDialog open={picker !== null} onClose={() => setPicker(null)} title={text.add} closeLabel={text.cancel} size="sm" morphFrom={picker?.anchor}><div className="workspace-source-picker"><HubTextField className="workspace-source-search" leading={<Search size={15} aria-hidden="true" />} autoFocus value={pickerQuery} aria-label={text.searchSources} placeholder={text.searchSources} onChange={event => setPickerQuery(event.target.value)} /><div className="workspace-source-list">{spaceRows()}{sourceRows(pickerMatches, true)}{pickerMatches.length === 0 && <p data-type="caption">{text.sourceEmpty}</p>}</div></div></HubDialog>
     <HubPromptDialog open={form !== null} onClose={() => setForm(null)} title={form?.kind === "save" ? text.save : text.rename} fieldLabel={text.name} value={workspace.name} maxLength={80} submitLabel={form?.kind === "save" ? text.save : text.rename} cancelLabel={text.cancel} morphFrom={form?.anchor} validate={value => value.trim().length ? null : text.emptyName} onSubmit={submitForm} />

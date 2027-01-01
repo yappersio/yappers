@@ -146,6 +146,13 @@ export function MessagesRoute({
     // `acceptedIds` is derived from `contacts` on every render.
   }, [accountId, document, peerAccountId, rememberClassicAccount, setDestination, view]);
 
+  // The gate took the page: a panel or a phone drawer over the chat does not wait behind it.
+  useEffect(() => {
+    if (!lockedDm) return;
+    setContext(PROFILE);
+    if (isMobileRuntime() && contextColumn.shown) contextColumn.hide();
+  }, [lockedDm]);
+
   const contextRef = useRef(context);
   contextRef.current = context;
 
@@ -179,7 +186,7 @@ export function MessagesRoute({
     });
   }, []);
   const inConversation = view === "classic" && peerAccountId !== undefined && acceptedIds.has(peerAccountId);
-  const sharedAvailable = inConversation;
+  const sharedAvailable = inConversation && !lockedDm;
   const sharedAvailableRef = useRef(sharedAvailable);
   sharedAvailableRef.current = sharedAvailable;
   useEffect(

@@ -74,6 +74,11 @@ export function scopedSendKey(spaceId: string, channelId: string): string {
   return `${spaceId}:${channelId}`;
 }
 
+/** The key a channel's or thread's draft and sends go by (`composer/conversationDrafts.ts`, `textSend.ts`). */
+export function scopedDraftKey(spaceId: string, scopeId: string): string {
+  return `space:${spaceId}:${scopeId}`;
+}
+
 /** The queue a target belongs to: its channel's, or its thread's own. */
 export function scopedTargetKey(target: ScopedSendTarget): string {
   return scopedSendKey(

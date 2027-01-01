@@ -75,7 +75,7 @@ import {
   removeScopedAttachmentFile,
   sendScopedAttachmentsAction,
 } from "./scopedAttachmentActions";
-import { scopedChannelSource, scopedSendKey } from "./scopedSendQueue";
+import { scopedChannelSource, scopedDraftKey, scopedSendKey } from "./scopedSendQueue";
 import { redactReferences, redactedFileText } from "./sendRedaction";
 import { scopedTextSendFlow } from "./scopedTextSend";
 import { editScopedMessageAction } from "./scopedSpaceActions";
@@ -143,15 +143,10 @@ export function releaseScopedComposerSelection(
   if (selection !== null) void discardScopedAttachmentSelection(spaceId, channelId, selection);
 }
 
-/** Own the result before scheduling a render, so immediate cleanup can release it. */
-/** The key a channel's or thread's draft and sends go by (`composer/conversationDrafts.ts`, `textSend.ts`). */
-export function scopedDraftKey(spaceId: string, scopeId: string): string {
-  return `space:${spaceId}:${scopeId}`;
-}
-
 /** The edit field's own draft, in the composer's edit drafts. */
 const EDIT_DRAFT = "edit";
 
+/** Own the result before scheduling a render, so immediate cleanup can release it. */
 export function setScopedComposerSelection(
   held: { current: SpaceAttachmentSelection | null },
   selection: SpaceAttachmentSelection | null,

@@ -382,14 +382,104 @@ it("keeps session-only files visible until native acceptance and retains them af
   const selected = selection(["photo.png"]);
   dependencies.pick.mockResolvedValue(selected); await controller.pick(AIKO);
   const first = manual<void>();
-  const sending = controller.send(AIKO, () => first.promise);
+  const sending = controller.send(AIKO, selected, () => first.promise);
   expect(of()?.selection).toBe(selected);
   expect(of()?.work?.kind).toBe("sending");
-  expect(await controller.send(AIKO, async () => {})).toBe(false);
+  expect(await controller.send(AIKO, selected, async () => {})).toBe(false);
   first.reject({ code: "send_failed" });
   expect(await sending).toBe(false);
   expect(of()?.selection).toBe(selected);
   expect(of()?.work).toBeNull();
-  expect(await controller.send(AIKO, async () => {})).toBe(true);
+  expect(await controller.send(AIKO, selected, async () => {})).toBe(true);
   expect(of()?.selection ?? null).toBeNull();
+});
+
+describe("sending the selection that was checked", () => {
+  it("sends nothing when files were added, replaced or removed since, and keeps the tray", async () => {
+    const { controller, dependencies, of } = tray();
+    const checked = selection(["a.pdf"]);
+    dependencies.pick.mockResolvedValueOnce(checked);
+    await controller.pick(AIKO);
+    const grown = { ...selection(["a.pdf", "secret.png"]), selectionToken: checked.selectionToken, generation: 1 };
+    await controller.adopt(AIKO, async () => grown);
+    const send = vi.fn(async () => undefined);
+    expect(await controller.send(AIKO, checked, send)).toBe(false);
+    dependencies.pick.mockResolvedValueOnce(selection(["other.pdf"]));
+    await controller.pick(AIKO);
+    expect(await controller.send(AIKO, grown, send)).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    expect(of()).toMatchObject({ work: null, errorCode: null, selection: { selectionToken: "token-other.pdf" } });
+    // Send again looks at what is there now.
+    expect(await controller.send(AIKO, of()!.selection!, send)).toBe(true);
+    expect(send).toHaveBeenCalledExactlyOnceWith({
+      selection: { selectionToken: "token-other.pdf", generation: 0 },
+      files: [{ fileName: "other.pdf", sizeBytes: 2000 }],
+    });
+  });
+});
+
+describe("forgetting a tray", () => {
+  it("empties it at once and frees the selection, and leaves the other conversations alone", async () => {
+    const { controller, dependencies, of } = tray();
+    dependencies.pick.mockResolvedValueOnce(selection(["a.pdf"]));
+    await controller.pick(AIKO);
+    dependencies.pick.mockResolvedValueOnce(selection(["b.pdf"]));
+    await controller.pick(KENJI);
+    controller.forget(AIKO);
+    expect(of()).toBeUndefined();
+    expect(of(KENJI)?.selection?.files).toHaveLength(1);
+    expect(dependencies.discard).toHaveBeenCalledExactlyOnceWith(AIKO.peerAccountId, "token-a.pdf");
+  });
+
+  it("frees what a late picker, import or removal answers with, and holds none of it", async () => {
+    const late = selection(["late.pdf"]);
+    for (const begin of ["pick", "adopt", "remove"] as const) {
+      const { controller, dependencies, of } = tray();
+      const answer = manual<SpaceAttachmentSelection | null>();
+      dependencies.pick.mockResolvedValueOnce(selection(["a.pdf", "b.pdf"]));
+      await controller.pick(AIKO);
+      dependencies.pick.mockReturnValue(answer.promise);
+      dependencies.remove.mockReturnValue(answer.promise);
+      const work = begin === "pick" ? controller.pick(AIKO)
+        : begin === "remove" ? controller.remove(AIKO, 0) : controller.adopt(AIKO, () => answer.promise);
+      controller.forget(AIKO);
+      answer.resolve(late);
+      await work;
+      expect(of(), begin).toBeUndefined();
+      expect(dependencies.discard, begin).toHaveBeenCalledWith(AIKO.peerAccountId, "token-late.pdf");
+    }
+  });
+
+  it("does not take a newer pick's files for the late answer's", async () => {
+    const { controller, dependencies, of } = tray();
+    const answer = manual<SpaceAttachmentSelection | null>();
+    dependencies.pick.mockReturnValueOnce(answer.promise);
+    const first = controller.pick(AIKO);
+    controller.forget(AIKO);
+    dependencies.pick.mockResolvedValueOnce(selection(["new.pdf"]));
+    await controller.pick(AIKO);
+    answer.resolve(selection(["late.pdf"]));
+    await first;
+    expect(of()?.selection?.selectionToken).toBe("token-new.pdf");
+    expect(dependencies.discard).toHaveBeenCalledExactlyOnceWith(AIKO.peerAccountId, "token-late.pdf");
+  });
+
+  it("lets files already on their way go out, and frees them when the send fails", async () => {
+    for (const fails of [false, true]) {
+      const { controller, dependencies, of } = tray();
+      const held = selection(["a.pdf"]);
+      dependencies.pick.mockResolvedValueOnce(held);
+      await controller.pick(AIKO);
+      const sent = manual<void>();
+      const sending = controller.send(AIKO, held, () => sent.promise);
+      controller.forget(AIKO);
+      expect(of()).toBeUndefined();
+      expect(dependencies.discard).not.toHaveBeenCalled();
+      if (fails) sent.reject({ code: "send_failed" });
+      else sent.resolve();
+      expect(await sending).toBe(!fails);
+      expect(of()).toBeUndefined();
+      expect(dependencies.discard).toHaveBeenCalledTimes(fails ? 1 : 0);
+    }
+  });
 });

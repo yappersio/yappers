@@ -21,6 +21,10 @@ import { clearSystemNotifications } from "../../bridge/notificationBridge";
 // holds then (an older page the reader loaded meanwhile included), so a stream of events never
 // starves the view. Only an account switch drops a result. Older and newer loads keep the
 // request-generation guard of `scopedSpaceQueries.ts`, and one of them runs at a time.
+//
+// A locked group (#173) is not read while its gate is up, and the placeholder rows the host answers
+// with while the Locked chats session is closed are never held: a newest load that gets them leaves
+// nothing cached, any other read is dropped.
 
 import {
   scopedChannelMessages,
@@ -29,6 +33,7 @@ import {
 } from "../../bridge/scopedMessagesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
 import { id8, TRACE_LATENCY, traceLatency } from "../../shared/trace/latencyTrace";
+import { chatLockHiddenFor, chatLockStore } from "../chatLock/chatLockStore";
 
 import {
   combineScopedReads,
@@ -159,6 +164,18 @@ function messagesEntry(
   return entry?.kind === "messages" ? entry : null;
 }
 
+/** Whether the group's own surfaces show the lock's gate now. */
+function gated(spaceId: string): boolean {
+  return chatLockHiddenFor(chatLockStore.getState(), `group:${spaceId}`);
+}
+
+/** A page of placeholder rows: the session closed, so what the entry holds goes instead of growing. */
+function dropLocked(store: ScopedSpaceQueryStore, key: string, page: { locked?: boolean }): boolean {
+  if (page.locked !== true) return false;
+  store.getState().remove(key);
+  return true;
+}
+
 /** Writes a window into the entry it was read from, keeping its status and generation. */
 function writeWindow(
   store: ScopedSpaceQueryStore,
@@ -188,8 +205,7 @@ function trimForReader(
  * older pages until they meet the window when more than a page arrived, at most the window's
  * worth), trims it back under its bound, then reads again the stale rows around the reader. A
  * window that stops short of the newest message reads only the rows around the reader.
- * Coalesced per channel: a call while a load runs returns that load's promise, which settles
- * after one trailing load.
+ * Coalesced per channel: a call while a load runs asks for one trailing load and settles with it.
  */
 export function loadScopedChannelMessages(
   store: ScopedSpaceQueryStore,
@@ -208,6 +224,7 @@ async function loadNewestOnce(
   channelId: string,
   limit: number,
 ): Promise<void> {
+  if (gated(spaceId)) return;
   const key = scopedChannelMessagesKey(spaceId, channelId);
   const account = store.getState().accountId;
   const started = TRACE_LATENCY ? performance.now() : 0;
@@ -254,6 +271,13 @@ async function loadNewestOnce(
   }
   const window = changed ?? scopedWindowOf(null);
   const sameAccount = () => store.getState().accountId === account;
+  // The chat locked while the page was read: nothing of it is held, whichever side of the lock
+  // the answer comes from.
+  const lockedOut = (locked: boolean | undefined) => {
+    if (locked !== true && !gated(spaceId)) return false;
+    store.getState().remove(key);
+    return true;
+  };
   try {
     const reads: ScopedWindowRead[] = [];
     const read = async (before: string | null) => {
@@ -263,13 +287,13 @@ async function loadNewestOnce(
       return response;
     };
     let response = await read(null);
-    if (!sameAccount()) return;
+    if (!sameAccount() || lockedOut(response.locked)) return;
     // More than a page arrived: read older pages until they meet the window.
     const budget = Math.ceil(window.messages.length / limit) + 1;
     const joined = () => scopedReadConnects(window, combineScopedReads(reads), "newest");
     for (let page = 0; !joined() && response.nextCursor !== null && page < budget; page += 1) {
       response = await read(response.nextCursor);
-      if (!sameAccount()) return;
+      if (!sameAccount() || lockedOut(response.locked)) return;
     }
     const fresh = combineScopedReads(reads);
     if (TRACE_LATENCY) {
@@ -305,7 +329,7 @@ async function loadNewestOnce(
       traceLatency("q.apply", { key, newest: id8(bounded.messages[0]?.createOperationId) });
     }
   } catch (error) {
-    if (!sameAccount()) return;
+    if (!sameAccount() || lockedOut(false)) return;
     const latest = messagesEntry(store, key);
     const errorCode = commandErrorCode(error);
     // SPC-02: the member's device has not finished its first exchange in the Space, so this
@@ -437,7 +461,7 @@ export async function loadOlderScopedChannelMessages(
   const readAt = nextRequestGeneration();
   try {
     const response = await scopedChannelMessages(spaceId, channelId, cursor, limit);
-    if (!isLatestGeneration(store, key, generation)) return false;
+    if (!isLatestGeneration(store, key, generation) || dropLocked(store, key, response)) return false;
     const latest = messagesEntry(store, key) ?? current;
     // A newest load that replaced the whole list moved the cursor: this older page no longer joins it.
     if (latest.nextCursor !== cursor) {
@@ -515,7 +539,7 @@ export async function loadNewerScopedChannelMessages(
       top.createOperationId,
       SCOPED_NEWER_READ_LIMIT,
     );
-    if (!isLatestGeneration(store, key, generation)) return false;
+    if (!isLatestGeneration(store, key, generation) || dropLocked(store, key, response)) return false;
     const latest = messagesEntry(store, key) ?? current;
     const window = scopedWindowOf(latest);
     const read: ScopedWindowRead = { ...response, reachesNewest: !response.hasNewer, readAt };
@@ -579,7 +603,7 @@ export async function showScopedChannelOperation(
     return commandErrorCode(error) === "scoped_not_found" ? "missing" : "failed";
   }
   const latest = messagesEntry(store, key);
-  if (stale() || latest === null) return "stale";
+  if (stale() || latest === null || response.locked === true) return "stale";
   if (!response.messages.some((row) => row.createOperationId === operation)) return "missing";
   const read = { ...response, reachesNewest: !response.hasNewer, readAt };
   store.getState().replace(key, {
@@ -634,7 +658,7 @@ export async function attachScopedChannelNewest(
   const readAt = nextRequestGeneration();
   try {
     const response = await scopedChannelMessages(spaceId, channelId, null, limit);
-    if (!isLatestGeneration(store, key, generation)) return false;
+    if (!isLatestGeneration(store, key, generation) || dropLocked(store, key, response)) return false;
     const latest = messagesEntry(store, key) ?? current;
     const read: ScopedWindowRead = { ...response, reachesNewest: true, readAt };
     const window = scopedWindowFromRead(read, latest.changedAt ?? 0);
@@ -746,7 +770,7 @@ async function readAround(
     // Gone, or not readable now: the next read of its range tells.
     return;
   }
-  if (store.getState().accountId !== account) return;
+  if (store.getState().accountId !== account || response.locked === true) return;
   const latest = messagesEntry(store, key);
   if (latest === null) return;
   const window = scopedWindowOf(latest);

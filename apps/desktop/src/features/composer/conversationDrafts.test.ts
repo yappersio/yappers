@@ -118,3 +118,32 @@ describe("a conversation's draft", () => {
     expect(drafts.read(KEY)).toMatchObject({ text: "", pending: [] });
   });
 });
+
+it("lets a submission go on to the device after its draft was forgotten, and never brings its text back", () => {
+  const drafts = createConversationDrafts();
+  drafts.type(KEY, "one");
+  const first = drafts.submit(KEY)!;
+  drafts.type(KEY, `${drafts.read(KEY).text}two`);
+  const second = drafts.submit(KEY)!;
+  drafts.type(KEY, `${drafts.read(KEY).text}unsent`);
+  drafts.forget(KEY);
+  expect(drafts.read(KEY)).toMatchObject({ text: "", pending: [] });
+  expect([first, second].map(({ id }) => drafts.isPending(KEY, id))).toEqual([true, true]);
+
+  drafts.accept(KEY, first.id);
+  expect(drafts.isPending(KEY, first.id)).toBe(false);
+  drafts.type(KEY, "new");
+  const third = drafts.submit(KEY)!;
+  drafts.release(KEY, second.id);
+  // The refused one stays forgotten; the later one, which may not overtake it, is draft text again.
+  expect(drafts.isPending(KEY, second.id)).toBe(false);
+  expect(drafts.isPending(KEY, third.id)).toBe(false);
+  expect(drafts.read(KEY)).toMatchObject({ text: "new", pending: [] });
+});
+
+it("forgets every draft under a prefix and no other", () => {
+  const drafts = createConversationDrafts();
+  for (const key of ["space:a:1", "space:a:2", "space:ab:1", "dm:a"]) drafts.type(key, "text");
+  drafts.forgetUnder("space:a:");
+  expect(["space:a:1", "space:a:2", "space:ab:1", "dm:a"].map((key) => drafts.read(key).text)).toEqual(["", "", "text", "text"]);
+});

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { scopedChannelMessages, scopedMarkChannelRead } from "../../bridge/scopedMessagesBridge";
 
@@ -15,6 +15,8 @@ import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
 import { coalesceLoad, scopedChannelMessagesKey, scopedChannelsKey } from "./scopedSpaceQueryRuntime";
 import { createScopedSpaceQueryStore, type ScopedSpaceChannelsEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
+import type { ChatLockStatus } from "../../bridge/chatLockBridge";
+import { chatLockStore } from "../chatLock/chatLockStore";
 
 vi.mock("../../bridge/scopedMessagesBridge", () => ({
   scopedChannelMessages: vi.fn(),
@@ -531,5 +533,81 @@ describe("markScopedChannelRead", () => {
 
     expect(store.getState().entries[channelsKey]).toBeUndefined();
     expect(fetchScopedSpaceChannels).not.toHaveBeenCalled();
+  });
+});
+
+describe("a locked group's messages (#173)", () => {
+  const page = (byte: string, locked = false) => ({
+    messages: [locked ? { ...message(byte, 1), content: { kind: "locked" as const } } : message(byte, 1)],
+    nextCursor: null, locked,
+  });
+  const status = (seq: number, sessionOpen: boolean): ChatLockStatus => ({
+    canLock: true, deviceAuth: false, appPassword: true, entryVisible: true, entryUnread: 0, codeSet: false,
+    locked: [`group:${SPACE_ID}`], sessionOpen, seq,
+  });
+  const shown = (store: ReturnType<typeof createScopedSpaceQueryStore>) => {
+    const entry = store.getState().entries[KEY];
+    return entry?.kind === "messages" ? entry.messages.map((row) => row.content.kind) : null;
+  };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    chatLockStore.setState({ status: null, session: null });
+  });
+  afterEach(() => {
+    chatLockStore.setState({ status: null, session: null });
+    vi.useRealTimers();
+  });
+
+  it("is not read behind its gate, and shows at once when the gate opens", async () => {
+    const store = createScopedSpaceQueryStore();
+    chatLockStore.getState().applyStatus(status(1, false));
+    await loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    expect(scopedChannelMessages).not.toHaveBeenCalled();
+    expect(shown(store)).toBeNull();
+    chatLockStore.getState().applyStatus(status(2, true));
+    vi.mocked(scopedChannelMessages).mockResolvedValue(page("1"));
+    await loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    expect(shown(store)).toEqual(["deleted"]);
+  });
+
+  it("never holds placeholder rows, and a late answer from before the unlock changes nothing", async () => {
+    const store = createScopedSpaceQueryStore();
+    let answer!: (value: ReturnType<typeof page>) => void;
+    vi.mocked(scopedChannelMessages)
+      .mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }))
+      .mockResolvedValue(page("1"));
+    // Asked before the first status was known, answered after the gate opened.
+    const early = loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    chatLockStore.getState().applyStatus(status(1, false));
+    chatLockStore.getState().applyStatus(status(2, true));
+    const unlocked = loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    answer(page("1", true));
+    await early;
+    expect(shown(store)).toBeNull();
+    await vi.advanceTimersByTimeAsync(200);
+    await unlocked;
+    expect(shown(store)).toEqual(["deleted"]);
+  });
+
+  it("does not bring the messages back when their read ends after the lock", async () => {
+    const store = createScopedSpaceQueryStore();
+    chatLockStore.getState().applyStatus(status(1, true));
+    let answer!: (value: ReturnType<typeof page>) => void;
+    vi.mocked(scopedChannelMessages).mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const reading = loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    chatLockStore.getState().applyStatus(status(2, false));
+    store.getState().remove(KEY);
+    answer(page("1"));
+    await reading;
+    expect(shown(store)).toBeNull();
+  });
+
+  it("lets go of the loaded rows when an older page comes back locked", async () => {
+    const store = createScopedSpaceQueryStore();
+    vi.mocked(scopedChannelMessages).mockResolvedValueOnce({ ...page("2"), nextCursor: "ab" })
+      .mockResolvedValueOnce(page("1", true));
+    await loadScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    await loadOlderScopedChannelMessages(store, SPACE_ID, CHANNEL_ID);
+    expect(shown(store)).toBeNull();
   });
 });

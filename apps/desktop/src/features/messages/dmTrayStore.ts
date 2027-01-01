@@ -97,6 +97,12 @@ export interface DmTrayController {
   ): Promise<AdoptOutcome>;
   remove(target: DmTrayTarget, index: number): Promise<void>;
   clear(target: DmTrayTarget): Promise<void>;
+  /**
+   * Empties the tray at once and lets the backend drop its selection, whatever work runs: a late
+   * answer of that work fills nothing, and what it staged is let go too. Files a send already took
+   * go out.
+   */
+  forget(target: DmTrayTarget): void;
   /** Takes a selection the host already staged for this conversation (a Yapp's `sendToChat`). */
   /** Takes a Yapp's staged file only into an empty, idle tray; answers whether it was taken. */
   adoptExternal(target: DmTrayTarget, selection: SpaceAttachmentSelection): boolean;
@@ -105,8 +111,16 @@ export interface DmTrayController {
    * send to consume (a failed send keeps it for a retry).
    */
   takeForSend(target: DmTrayTarget): DmTrayTake;
-  /** Session-only selections stay visible and locked until the native send accepts them. */
-  send(target: DmTrayTarget, send: (files: DmSendFiles) => Promise<void>): Promise<boolean>;
+  /**
+   * Sends exactly the files of `checked`, the selection the sender looked at and agreed to; false,
+   * and nothing is sent, when the tray holds another one by now. Session-only selections stay
+   * visible and locked until the native send accepts them.
+   */
+  send(
+    target: DmTrayTarget,
+    checked: SpaceAttachmentSelection,
+    send: (files: DmSendFiles) => Promise<void>,
+  ): Promise<boolean>;
 }
 
 export function createDmTray(dependencies: DmTrayDependencies): DmTrayController {
@@ -122,6 +136,10 @@ export function createDmTray(dependencies: DmTrayDependencies): DmTrayController
       else trays[key] = tray;
       return { trays };
     });
+  }
+
+  function letGo(target: DmTrayTarget, selection: SpaceAttachmentSelection): void {
+    void dependencies.discard(target.peerAccountId, selection.selectionToken).catch(() => undefined);
   }
 
   /** Runs `work` on the tray unless one runs already; `finish` turns its answer into the tray after. */
@@ -140,6 +158,12 @@ export function createDmTray(dependencies: DmTrayDependencies): DmTrayController
       result = { ok: true, value: await task(started) };
     } catch (error) {
       result = { ok: false, code: commandErrorCode(error) };
+    }
+    if (trayOf(key).work !== work) {
+      // The tray was forgotten meanwhile: what this work would have left in it is nobody's.
+      const left = finish({ ...started, work: null }, result).selection;
+      if (left !== null) letGo(target, left);
+      return;
     }
     put(key, finish({ ...trayOf(key), work: null }, result));
   }
@@ -234,10 +258,19 @@ export function createDmTray(dependencies: DmTrayDependencies): DmTrayController
         },
       );
     },
-    async send(target, send) {
+    forget(target) {
+      const key = dmTrayKey(target);
+      const held = trayOf(key);
+      put(key, IDLE_TRAY);
+      if (held.selection !== null && held.work?.kind !== "sending") letGo(target, held.selection);
+    },
+    async send(target, checked, send) {
       const held = trayOf(dmTrayKey(target));
       if (held.work !== null || held.selection === null) return false;
       const selection = held.selection;
+      if (selection.selectionToken !== checked.selectionToken || selection.generation !== checked.generation) {
+        return false;
+      }
       if (selection.files.some(file => trayProblem(Number(file.sizeBytes)) !== null)) return false;
       let accepted = false;
       await run(target, { kind: "sending" }, async () => {
@@ -276,10 +309,10 @@ export function createDmTray(dependencies: DmTrayDependencies): DmTrayController
 }
 
 export const dmTray: DmTrayController = createDmTray({
-  pick: pickDmAttachments,
+  pick: (peerAccountId) => pickDmAttachments(peerAccountId),
   remove: async (peerAccountId, selection, index) =>
     (await removeDmAttachmentSelectionFile(peerAccountId, selection, index)).selection,
-  discard: discardDmAttachmentSelection,
+  discard: (peerAccountId, selectionToken) => discardDmAttachmentSelection(peerAccountId, selectionToken),
   now: () => Date.now(),
 });
 

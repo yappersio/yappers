@@ -87,3 +87,13 @@ describe("the reply a reader has begun", () => {
     expect(replies.store.getState().taking).toEqual({});
   });
 });
+
+it("drops the replies of every conversation under a prefix and no other", () => {
+  const replies = createComposerReplies();
+  for (const key of ["room:general", "room:random", "roomy:general"]) {
+    replies.attach(key);
+    replies.begin(key, reply(key));
+  }
+  replies.clearUnder("room:");
+  expect(Object.keys(replies.store.getState().replies)).toEqual(["roomy:general"]);
+});

@@ -2,7 +2,11 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useNavigate } from "react-router";
 import type { AppSnapshot, ContactSnapshot } from "../../../bridge/backend";
 import { useI18n } from "../../../i18n/I18nProvider";
+import type { ChatKey } from "../../groups/chatModel";
+import { useGroups } from "../../groups/groupData";
+import { useGroupLabel } from "../../groups/groupMembers";
 import { useGroupsCopy } from "../../groups/groupsCopy";
+import { friendName } from "../../people/personName";
 import { placeOfSpace } from "../../../app/shell/spaceTravel";
 import { HubTimelinePolicyContext } from "../../../shared/ui/composite/HubTimeline";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
@@ -26,7 +30,7 @@ import { onboardingGate } from "../../scopedSpaces/onboarding/onboardingModel";
 import { useSpaceOnboardingStatus } from "../../scopedSpaces/onboarding/useSpaceOnboardingStatus";
 import { buildSpaceChannelRoute, productLocationState } from "../../../app/router/routeDescriptors";
 import { sourceKey, type ConversationSource, type RoomSource, type SpaceRoom, type WorkspaceSource } from "../model/types";
-import { sourceAvailability, scopedSourceIds } from "./sourceModel";
+import { lockableChat, sourceAvailability, scopedSourceIds, underlyingSource } from "./sourceModel";
 import { useWorkspaceScopedData } from "./useWorkspaceScopedData";
 import { WorkspaceVoiceContent, WorkspaceShareContent } from "./WorkspaceVoiceContent";
 import { WorkspaceSpaceContent } from "./WorkspaceSpaceContent";
@@ -76,9 +80,20 @@ export function WorkspaceSourceContent(props: WorkspaceSourceContentProps) {
   </HubTimelinePolicyContext.Provider>;
 }
 
-/** One room or conversation: a window of its own, or the room a Space window shows. */
+/**
+ * One room or conversation: a window of its own, or the room a Space window shows. #173: nothing of
+ * a locked chat mounts, and so nothing of it loads, while the session is closed; the chat (or its
+ * files, pins or search) mounts anew the moment the gate passes.
+ */
 export function RoomContent(props: RoomContentProps) {
   const { source } = props;
+  const chat = lockableChat(source);
+  const locked = useChatLockHides(chat);
+  if (chat !== null && locked) {
+    const gate = <LockedSource accountId={props.accountId} contacts={props.contacts} source={source} chat={chat} />;
+    return source.kind === "pins" || source.kind === "files" ? gate
+      : <CanvasChatSurface accountId={props.accountId} chatId={sourceKey(source)}>{gate}</CanvasChatSurface>;
+  }
   return <>
     {source.kind === "dm" ? <CanvasChatSurface accountId={props.accountId} chatId={sourceKey(source)}><DirectContent {...props} peerId={source.peerId} /></CanvasChatSurface>
       : source.kind === "channel" || source.kind === "group" ? <CanvasChatSurface accountId={props.accountId} chatId={sourceKey(source)}><ChannelContent {...props} /></CanvasChatSurface>
@@ -86,6 +101,15 @@ export function RoomContent(props: RoomContentProps) {
       : source.kind === "share" ? <WorkspaceShareContent {...props} />
       : <WorkspaceSourceInspector {...props} source={source.source} kind={source.kind} placement="window" />}
   </>;
+}
+
+function LockedSource({ accountId, contacts, source, chat }: Pick<RoomContentProps, "accountId" | "contacts" | "source"> & { chat: ChatKey }) {
+  const { messages } = useI18n();
+  const groups = useGroups(accountId), label = useGroupLabel(), copy = useGroupsCopy();
+  const target = underlyingSource(source);
+  const contact = target.kind === "dm" ? contacts.find(row => row.accountId === target.peerId) : undefined;
+  const group = target.kind === "group" ? groups.groups.find(row => row.groupId === target.groupId) : undefined;
+  return <LockedChatGate chat={chat} name={contact ? friendName(contact, messages) : group ? label(group) : copy.untitled} />;
 }
 
 export function SourceUnavailable({ loading = false, blocked = false, onRetry }: { loading?: boolean; blocked?: boolean; onRetry?(): void }) {
@@ -106,9 +130,6 @@ function ChannelContent({ source, accountId, contacts, focused, searchQuery = ""
   const data = useWorkspaceScopedData(accountId, source);
   const { spaceId, channelId, channel, group, space, members, roles, localName } = data;
   const key = scopedChannelMessagesKey(spaceId, channelId);
-  // #173: a locked group's pane raises the gate while the session is closed and redraws the chat
-  // the moment the gate passes.
-  const lockedGroup = useChatLockHides(source.kind === "group" ? `group:${spaceId}` : null);
   const entry = useScopedSpaceQuery(accountId, key);
   // A member who owes the Space's onboarding gets a prompt to its scene, not the channel; the
   // same exemptions and never-brick fallback as the scene (`useSpaceOnboardingStatus`).
@@ -165,8 +186,6 @@ function ChannelContent({ source, accountId, contacts, focused, searchQuery = ""
   if (query) return <div className="workspace-source-tool"><ScopedChannelSearchPanel spaceId={spaceId} channelId={channelId} channelName={group ? data.name : channel.name} naming={naming} onClose={() => onSearchClose?.()} onJump={messageId => jump({ messageId })} onReturnToField={() => {}} />{onSearchClose && <HubButton size="sm" onClick={onSearchClose}>{messages.workspaces.backToChat}</HubButton>}</div>;
   const isGroup = source.kind === "group";
   const channelList = data.channels?.kind === "channels" ? data.channels.channels : [];
-  if (isGroup && lockedGroup)
-    return <LockedChatGate chat={`group:${spaceId}`} name={data.name} />;
   return <SpaceReplyJumpProvider value={operation => jump({ createOperationId: operation })}>
     <ScopedChannelView accountId={accountId} spaceId={spaceId} spaceName={data.name} group={isGroup} composerPlaceholder={isGroup ? groupCopy.messagePlaceholder : undefined} place={placeOfSpace(spaceId)} channel={isGroup && group ? { ...channel, name: data.name } : channel} channels={channelList} onOpenChannel={nextChannelId => source.kind === "channel" && onOpenSource ? onOpenSource({ kind: "channel", spaceId, channelId: nextChannelId }) : false} entry={entry} localName={localName} contacts={contacts} ownerAccountId={space?.ownerAccountId ?? null} members={shownMembers} roles={roles?.kind === "roles" ? roles.roles : null} canDeleteOthers={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.permissions.includes("delete_others_messages")} canPin={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.capabilities.pin} canAttachFiles={isGroup ? group !== undefined : data.capabilities.attachFiles} canReact={isGroup ? group !== undefined : data.permissions.includes("add_reactions")} highlightId={highlight} onHighlightEnd={() => setHighlight(null)} composerRef={composer} readEnabled={focused} placement="panel" />
   </SpaceReplyJumpProvider>;

@@ -1,7 +1,7 @@
 // #173: when a chat is locked, or the Locked view closes, the webview drops what it holds of the
-// locked chats. Their conversation windows, summaries, drafts, command recents, last chat,
-// bell rows and Workspace panes go; pins, archive and mute stay in `chatPreferences`. A locked
-// chat's draft lives only in the open session's composer, never in this module's map.
+// locked chats. Their message windows, summaries, drafts, replies, attachment trays, command
+// recents, last chat, bell rows, Workspace panes and open questions go; messages already on their
+// way out stay, and so do pins, archive and mute in `chatPreferences`.
 
 import { forgetCommandRecents } from "../../app/command/recents";
 import { inboxStore, removeInboxItem } from "../../app/notifications/inboxStore";
@@ -11,7 +11,12 @@ import type { ChatKey } from "../groups/chatModel";
 import { purgeLockedGroupData } from "../groups/groupData";
 import { conversationKey, conversationStore } from "../messages/conversationStore";
 import { conversationDrafts } from "../composer/conversationDrafts";
+import { composerReplies } from "../composer/replyStore";
 import { dmDraftKey } from "../messages/dmDrafts";
+import { dmTray } from "../messages/dmTrayStore";
+import { scopedDraftKey, scopedSendKey } from "../scopedSpaces/scopedSendQueue";
+import { scopedSpaceQueryStore } from "../scopedSpaces/scopedSpaceQueryStore";
+import { confirmQueue } from "../../shared/ui/overlay/useConfirm";
 import { dmSummaryStore } from "../messages/useDmSummaries";
 import { workspaceStore } from "../workspaces/state/workspaceStore";
 import { accountStorage } from "../../shared/storage/scopedStorage";
@@ -83,7 +88,23 @@ export function purgeChatLockTraces(accountId: string, keys: ReadonlySet<ChatKey
     if (changed) dmSummaryStore.setState({ entries });
   }
 
-  for (const peer of peers) conversationDrafts.forget(dmDraftKey(conversationKey(accountId, peer)));
+  for (const peer of peers) {
+    const key = conversationKey(accountId, peer);
+    conversationDrafts.forget(dmDraftKey(key));
+    composerReplies.clear(key);
+    dmTray.forget({ accountId, peerAccountId: peer });
+  }
+  // A group's composer lets go of its own tray as it leaves the screen.
+  for (const room of rooms) {
+    conversationDrafts.forgetUnder(scopedDraftKey(room, ""));
+    composerReplies.clearUnder(scopedSendKey(room, ""));
+  }
+  const queries = scopedSpaceQueryStore.getState();
+  for (const [key, entry] of Object.entries(queries.entries)) {
+    if (entry.kind === "messages" && rooms.has(entry.spaceId)) queries.remove(key);
+  }
+  // A question on screen can name the chat, its people or its files.
+  confirmQueue.drain();
 
   forgetCommandRecents(accountStorage, accountId, (destination) => {
     if (!destination.startsWith("message:")) return false;
