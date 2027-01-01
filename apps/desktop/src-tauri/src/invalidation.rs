@@ -529,6 +529,7 @@ impl InvalidationBatch {
         let mut member_profiles: BTreeMap<RoomId, BTreeSet<AccountId>> = BTreeMap::new();
         let mut members: BTreeMap<RoomId, BTreeSet<AccountId>> = BTreeMap::new();
         let mut mentions = BTreeSet::new();
+        let mut threads = BTreeMap::new();
         let mut matched = false;
         let mut full_cause = self.full.then_some(FullCause::Lag);
         let mut refresh_network = full_cause.is_some();
@@ -567,6 +568,18 @@ impl InvalidationBatch {
                     mentions.insert((room_id, channel_id));
                     continue;
                 }
+                if let StateInvalidationScope::SpaceThreadActivity {
+                    room_id,
+                    channel_id,
+                    thread,
+                    mention,
+                } = *scope
+                {
+                    *threads
+                        .entry((room_id, channel_id, thread))
+                        .or_insert(false) |= mention;
+                    continue;
+                }
                 if let Some(visible) = map_scope(*scope) {
                     scopes.insert(visible);
                 }
@@ -588,6 +601,15 @@ impl InvalidationBatch {
                 space_id,
                 channel_id,
                 mentions_reader: true,
+            });
+        }
+        // A followed thread is named once, mentioning the reader when any of its messages did.
+        for ((room_id, channel_id, thread), mention) in threads {
+            scopes.insert(InvalidationScope::SpaceThread {
+                space_id: encode_id(room_id.as_bytes()),
+                channel_id: encode_id(channel_id.as_bytes()),
+                thread: encode_id(thread.as_bytes()),
+                mention,
             });
         }
         // One scope per Space however many of its cards changed (G7-01).
@@ -725,20 +747,10 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
         StateInvalidationScope::Mirror => InvalidationScope::Mirror,
         StateInvalidationScope::BackupBuddies => InvalidationScope::Account,
         StateInvalidationScope::ContactProfiles => InvalidationScope::Account,
-        StateInvalidationScope::SpaceThreadActivity {
-            room_id,
-            channel_id,
-            thread,
-            mention,
-        } => InvalidationScope::SpaceThread {
-            space_id: encode_id(room_id.as_bytes()),
-            channel_id: encode_id(channel_id.as_bytes()),
-            thread: encode_id(thread.as_bytes()),
-            mention,
-        },
-        // Folded per Space, and per channel, by `InvalidationBatch::prepare_for`.
+        // Folded per Space, channel or thread by `InvalidationBatch::prepare_for`.
         StateInvalidationScope::SpaceMemberProfile { .. }
         | StateInvalidationScope::SpaceMember { .. }
+        | StateInvalidationScope::SpaceThreadActivity { .. }
         | StateInvalidationScope::SpaceChannelMention { .. } => return None,
     })
 }
@@ -778,7 +790,7 @@ fn spawn_device_revocations(
 #[cfg(test)]
 mod tests {
     use hub_app::BoundedInvalidationScopes;
-    use hub_core::ids::{DeliveryId, RoomChannelId, RoomId};
+    use hub_core::ids::{DeliveryId, RoomChannelId, RoomId, RoomOperationId};
 
     use crate::state::DesktopState;
 
@@ -931,6 +943,45 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// A plain arrival and a mention in one followed thread are one scope that mentions the
+    /// reader, whichever came first; another thread of the channel stays plain.
+    #[test]
+    fn a_thread_mention_marks_its_thread_scope_once() {
+        let account_id = account(1);
+        let room_id = RoomId::from_bytes([3; 32]);
+        let channel_id = RoomChannelId::from_bytes([4; RoomChannelId::BYTE_LEN]);
+        let activity = |thread: u8, mention| StateInvalidationScope::SpaceThreadActivity {
+            room_id,
+            channel_id,
+            thread: RoomOperationId::from_bytes([thread; 32]),
+            mention,
+        };
+        let scope = |thread: u8, mention| InvalidationScope::SpaceThread {
+            space_id: encode_id(room_id.as_bytes()),
+            channel_id: encode_id(channel_id.as_bytes()),
+            thread: encode_id(&[thread; 32]),
+            mention,
+        };
+        for mention_first in [false, true] {
+            let mut last_sequence = None;
+            let mut batch = InvalidationBatch::new(false);
+            batch.push(
+                event(
+                    1,
+                    account_id,
+                    [activity(6, mention_first), activity(7, false)],
+                ),
+                &mut last_sequence,
+            );
+            batch.push(
+                event(2, account_id, [activity(6, !mention_first)]),
+                &mut last_sequence,
+            );
+            let prepared = batch.prepare_for(account_id).unwrap();
+            assert_eq!(prepared.scopes, [scope(6, true), scope(7, false)]);
+        }
     }
 
     #[test]

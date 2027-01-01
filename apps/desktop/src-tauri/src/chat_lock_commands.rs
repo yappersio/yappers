@@ -209,8 +209,8 @@ pub async fn chat_lock_reset_code(
     Ok(status)
 }
 
-/// Arms the host's one idle-close task after a command that recorded real activity; the task
-/// announces a close with the same event every other change uses.
+/// Arms the host's one idle-close task after a command that recorded real activity; an idle
+/// close is announced with the same event every other change uses, whoever finds it first.
 fn arm_idle_close(app: &AppHandle, state: &DesktopState) {
     let app = app.clone();
     state.arm_chat_lock_idle_close(move || emit_current(&app));

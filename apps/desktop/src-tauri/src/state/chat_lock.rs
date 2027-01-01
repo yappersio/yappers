@@ -140,6 +140,9 @@ pub struct ChatLockSession {
     pub entry_hidden: bool,
 }
 
+/// Announces a session the idle limit closed.
+type IdleCloseNotice = Box<dyn FnOnce() + Send>;
+
 struct State {
     account: Option<AccountId>,
     targets: BTreeSet<ChatLockTarget>,
@@ -149,6 +152,8 @@ struct State {
     read_failed: bool,
     session_open: bool,
     last_activity: Instant,
+    /// Held by the open session, for whichever caller finds it idle; any other close drops it.
+    on_idle_close: Option<IdleCloseNotice>,
     /// The last wrong code this process saw, on the monotonic clock (F8).
     last_wrong_at: Option<Instant>,
     /// The unread count of the last full status read, so a cheap status stays well formed.
@@ -167,6 +172,7 @@ impl State {
             read_failed: false,
             session_open: false,
             last_activity: Instant::now(),
+            on_idle_close: None,
             last_wrong_at: None,
             entry_unread: 0,
             epoch: 0,
@@ -263,6 +269,7 @@ impl DesktopChatLock {
                     read_failed: false,
                     session_open: false,
                     last_activity: Instant::now(),
+                    on_idle_close: None,
                     last_wrong_at: None,
                     entry_unread: 0,
                     epoch,
@@ -319,39 +326,46 @@ impl DesktopChatLock {
         self.state().session_open
     }
 
-    /// Closes a session that has gone the idle limit without input, and says whether it did.
-    /// The armed task calls this at the limit; the lazy check in [`Self::is_open`] stays as the
-    /// guard's own safety.
-    pub(crate) fn close_if_idle(&self) -> bool {
-        let mut state = self.state();
-        if !idle_expired(&state) {
-            return false;
+    /// Closes a session that has gone the idle limit without input and announces it. The armed
+    /// task calls this at the limit; every read, status and touch calls it too, as the guard's
+    /// own safety, so a late task finds the session closed and announced.
+    pub(crate) fn close_if_idle(&self) {
+        let notice = self.end_idle(&mut self.state());
+        if let Some(notice) = notice {
+            notice();
+        }
+    }
+
+    /// Closes `state`'s session when it has gone the idle limit without input. The caller runs
+    /// the notice only after it let the state lock go: a notice may read the status.
+    fn end_idle(&self, state: &mut State) -> Option<IdleCloseNotice> {
+        if !idle_expired(state) {
+            return None;
         }
         state.session_open = false;
-        drop(state);
         self.bump();
-        true
+        state.on_idle_close.take()
     }
 
     /// Records input while the session is open, so the idle limit counts from it. An already
     /// expired session closes here instead of being revived. Returns whether it stayed open.
     pub(crate) fn note_activity(&self) -> bool {
         let mut state = self.state();
-        if !state.session_open {
-            return false;
+        let notice = self.end_idle(&mut state);
+        let open = state.session_open;
+        if open {
+            state.last_activity = Instant::now();
         }
-        if idle_expired(&state) {
-            state.session_open = false;
-            drop(state);
-            self.bump();
-            return false;
+        drop(state);
+        if let Some(notice) = notice {
+            notice();
         }
-        state.last_activity = Instant::now();
-        true
+        open
     }
 
     /// The one idle-close task: aborts the previous one and, while the session is open, sleeps
-    /// until the limit and closes it. `on_closed` runs once, only when a session really closed.
+    /// until the limit and closes it. `on_closed` runs once, when the idle limit closes this
+    /// session, whoever finds it first; it never runs for a session closed otherwise.
     /// A caller outside a Tokio runtime (a plain command handler on the main thread) keeps the
     /// task already armed instead of panicking or disarming it.
     pub(crate) fn arm_idle_close(self: &Arc<Self>, on_closed: impl FnOnce() + Send + 'static) {
@@ -361,18 +375,17 @@ impl DesktopChatLock {
         };
         self.disarm_idle_close();
         let deadline = {
-            let state = self.state();
+            let mut state = self.state();
             if !state.session_open {
                 return;
             }
+            state.on_idle_close = Some(Box::new(on_closed));
             state.last_activity + Duration::from_millis(CHAT_LOCK_IDLE_MS)
         };
         let lock = Arc::clone(self);
         let handle = runtime.spawn(async move {
             tokio::time::sleep_until(deadline).await;
-            if lock.close_if_idle() {
-                on_closed();
-            }
+            lock.close_if_idle();
         });
         *self
             .idle_task
@@ -409,11 +422,8 @@ impl DesktopChatLock {
         device_auth: bool,
     ) -> (ChatLockStatus, BTreeSet<ChatLockTarget>) {
         self.sync(app);
-        let mut state = self.state();
-        if idle_expired(&state) {
-            state.session_open = false;
-            self.bump();
-        }
+        self.close_if_idle();
+        let state = self.state();
         let app_password = app.chat_lock_app_password_set().unwrap_or(false);
         let entry_visible = !state.targets.is_empty() && !state.settings.entry_hidden;
         let status = ChatLockStatus {
@@ -589,6 +599,7 @@ impl DesktopChatLock {
             return false;
         }
         state.session_open = false;
+        state.on_idle_close = None;
         drop(state);
         self.bump();
         true
@@ -618,6 +629,7 @@ impl DesktopChatLock {
         // until a later attempt removes it.
         state.targets.retain(|target| !unlocked.contains(target));
         state.session_open = false;
+        state.on_idle_close = None;
         drop(state);
         self.bump();
         unlocked.len()
@@ -1024,7 +1036,8 @@ impl DesktopState {
         self.chat_lock.note_activity()
     }
 
-    /// Arms the one task that closes an idle session and calls `on_closed` once when it did.
+    /// Arms the one task that closes an idle session; `on_closed` is called once when the idle
+    /// limit closed it, by the task or by an earlier read, status or touch.
     pub(crate) fn arm_chat_lock_idle_close(&self, on_closed: impl FnOnce() + Send + 'static) {
         self.chat_lock.arm_idle_close(on_closed);
     }
@@ -1344,6 +1357,102 @@ mod tests {
         tokio::task::yield_now().await;
         assert_eq!(announcements.try_recv(), Ok(false));
         assert!(!state.chat_lock_session_open());
+    }
+
+    /// Whoever finds the session past its limit first -- a guarded read, a list read, the open
+    /// check, a status or a touch -- announces the close, once, with the state lock free; the
+    /// task armed for it then adds nothing.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_close_found_before_the_task_is_announced_once() {
+        type Finder = fn(&DesktopChatLock, &HubApp);
+        let finders: [(&str, Finder); 5] = [
+            ("blocks", |lock, app| {
+                lock.blocks(app, dm());
+            }),
+            ("blocked_targets", |lock, app| {
+                lock.blocked_targets(app);
+            }),
+            ("is_open", |lock, app| {
+                lock.is_open(app);
+            }),
+            ("status", |lock, app| {
+                lock.status(app, false);
+            }),
+            ("touch", |lock, _| {
+                assert!(!lock.note_activity(), "a late touch revives nothing");
+            }),
+        ];
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        let limit = Duration::from_millis(CHAT_LOCK_IDLE_MS);
+        for (name, find) in finders {
+            let (lock, mut announcements) = open_lock(&state).await;
+            lock.state().last_activity -= limit;
+            find(&lock, &state.app);
+            assert_eq!(announcements.try_recv(), Ok(false), "{name} announces");
+
+            tokio::time::advance(limit + Duration::from_millis(1)).await;
+            tokio::task::yield_now().await;
+            find(&lock, &state.app);
+            assert!(announcements.try_recv().is_err(), "{name}: only once");
+        }
+    }
+
+    /// A session closed by hand, or opened again after an idle close, is not announced by the
+    /// task armed for the earlier one.
+    #[tokio::test(start_paused = true)]
+    async fn an_earlier_idle_task_announces_no_other_session() {
+        let (_directory, state) = ready_state(Some("gate-pass")).await;
+        let limit = Duration::from_millis(CHAT_LOCK_IDLE_MS);
+
+        let (lock, mut announcements) = open_lock(&state).await;
+        assert!(lock.close());
+        tokio::time::advance(limit).await;
+        tokio::task::yield_now().await;
+        assert!(!lock.is_open(&state.app));
+        assert!(announcements.try_recv().is_err(), "closed by hand");
+
+        let (lock, mut announcements) = open_lock(&state).await;
+        lock.state().last_activity -= limit;
+        assert!(!lock.is_open(&state.app));
+        assert_eq!(announcements.try_recv(), Ok(false));
+        tokio::time::advance(Duration::from_secs(60)).await;
+        lock.set_session_for_test(true);
+        tokio::time::advance(limit - Duration::from_secs(30)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            lock.is_open(&state.app),
+            "the new session has its own limit"
+        );
+        assert!(announcements.try_recv().is_err(), "it did not close");
+    }
+
+    /// An open session on a lock of its own with the idle task armed, and what its
+    /// announcements read: whether the session was open then.
+    async fn open_lock(
+        state: &DesktopState,
+    ) -> (
+        Arc<DesktopChatLock>,
+        tokio::sync::mpsc::UnboundedReceiver<bool>,
+    ) {
+        // The paused clock starts near the host's own start: room to count back from it.
+        tokio::time::advance(Duration::from_millis(CHAT_LOCK_IDLE_MS)).await;
+        let lock = Arc::new(DesktopChatLock::open());
+        lock.sync(&state.app);
+        lock.set_session_for_test(true);
+        let (announced, announcements) = tokio::sync::mpsc::unbounded_channel();
+        let reader = Arc::downgrade(&lock);
+        lock.arm_idle_close(move || {
+            let lock = reader.upgrade().expect("the lock is in use");
+            let open = lock
+                .state
+                .try_lock()
+                .expect("announced with the state lock free")
+                .session_open;
+            let _ = announced.send(open);
+        });
+        // The task runs once, so its sleep counts from now.
+        tokio::task::yield_now().await;
+        (lock, announcements)
     }
 
     /// #173 R4-2: a locked group the group list omits (an archived group here, an unreadable
