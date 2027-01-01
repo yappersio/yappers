@@ -31,9 +31,10 @@ describe("account-bound dashboard refresh", () => {
     const first = held<ScopedSpaceDashboard[]>();
     vi.mocked(scopedSpacesDashboard).mockReturnValueOnce(first.promise).mockResolvedValue(rows(5));
     const flight = fetchScopedSpacesDashboard(store);
-    expect(fetchScopedSpacesDashboard(store)).toBe(flight);
-    expect(fetchScopedSpacesDashboard(store)).toBe(flight);
-    first.resolve(rows()); await flight;
+    // What is asked while a read runs shares the one trailing read, and settles with it.
+    const trailing = fetchScopedSpacesDashboard(store);
+    expect(fetchScopedSpacesDashboard(store)).toBe(trailing);
+    first.resolve(rows()); await flight; await trailing;
     expect(scopedSpacesDashboard).toHaveBeenCalledTimes(2);
     expect(store.getState().entries[SCOPED_SPACES_DASHBOARD_KEY]).toMatchObject({ status: "ready", spaces: rows(5) });
   });

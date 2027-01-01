@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import {
+  coalesceLoad,
+  flightOf,
   isLatestGeneration,
+  loadInFlight,
   nextRequestGeneration,
   scopedChannelAccessKey,
   scopedChannelMessagesKey,
@@ -11,6 +14,7 @@ import {
   scopedMembersKey,
   scopedModerationKey,
   scopedRolesKey,
+  SCOPED_LOAD_MIN_GAP_MS,
   SCOPED_SPACE_LIST_KEY,
 } from "./scopedSpaceQueryRuntime";
 
@@ -86,5 +90,78 @@ describe("key builders", () => {
       scopedChannelAccessKey(spaceId, channelId),
     ];
     expect(new Set(keys).size).toBe(keys.length);
+  });
+});
+
+describe("coalesceLoad", () => {
+  const KEY = scopedChannelMessagesKey("a".repeat(64), "b".repeat(64));
+  const LOAD_MS = 50;
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  /** A load that takes `LOAD_MS` and notes when it started. */
+  function slowLoad() {
+    const started: number[] = [];
+    const load = async () => {
+      started.push(Date.now());
+      await new Promise((resolve) => setTimeout(resolve, LOAD_MS));
+    };
+    return { started, load };
+  }
+
+  it("settles a caller with the first load begun after it, while events keep asking for more", async () => {
+    const store = createScopedSpaceQueryStore();
+    const { started, load } = slowLoad();
+    void coalesceLoad(store, KEY, load);
+    // A change notice every 20 ms, without an end.
+    const notices = setInterval(() => void coalesceLoad(store, KEY, load), 20);
+    await vi.advanceTimersByTimeAsync(10);
+    const asked = Date.now();
+    let settledAt: number | null = null;
+    void coalesceLoad(store, KEY, load).then(() => { settledAt = Date.now(); });
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    const qualifying = started.find((at) => at > asked)!;
+    expect(settledAt).toBe(qualifying + LOAD_MS);
+    expect(loadInFlight(store, KEY)).toBe(true);
+
+    clearInterval(notices);
+    const lastNotice = Date.now();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(loadInFlight(store, KEY)).toBe(false);
+    // A load followed the last notice, and none came sooner after another than the gap.
+    expect(started.at(-1)! + LOAD_MS).toBeGreaterThan(lastNotice);
+    for (let index = 1; index < started.length; index += 1) {
+      expect(started[index]! - started[index - 1]! - LOAD_MS).toBeGreaterThanOrEqual(SCOPED_LOAD_MIN_GAP_MS);
+    }
+  });
+
+  it("counts a call made during the gap towards the load that follows it", async () => {
+    const store = createScopedSpaceQueryStore();
+    const { started, load } = slowLoad();
+    void coalesceLoad(store, KEY, load);
+    void coalesceLoad(store, KEY, load);
+    await vi.advanceTimersByTimeAsync(LOAD_MS + 10);
+    expect(started).toHaveLength(1);
+    const during = coalesceLoad(store, KEY, load);
+    expect(flightOf(store, KEY)).toBe(during);
+    await vi.advanceTimersByTimeAsync(SCOPED_LOAD_MIN_GAP_MS + LOAD_MS);
+    await during;
+    expect(started).toHaveLength(2);
+    expect(loadInFlight(store, KEY)).toBe(false);
+  });
+
+  it("still runs what was asked during a load that fails, and only that load's caller hears of it", async () => {
+    const store = createScopedSpaceQueryStore();
+    let runs = 0;
+    const load = async () => {
+      runs += 1;
+      if (runs === 1) throw { code: "backend_unavailable" };
+    };
+    const first = coalesceLoad(store, "other", load);
+    const second = coalesceLoad(store, "other", load);
+    await expect(first).rejects.toEqual({ code: "backend_unavailable" });
+    await expect(second).resolves.toBeUndefined();
+    expect(runs).toBe(2);
   });
 });

@@ -34,10 +34,28 @@ export function isLatestGeneration(
   return store.getState().entries[key]?.requestGeneration === generation;
 }
 
-interface Flight {
+/** One run of a key's load, and the callers that wait for it. */
+interface Turn {
   promise: Promise<void>;
-  /** Something asked for this key while the load ran: one more load follows. */
-  again: boolean;
+  resolve(): void;
+  reject(error: unknown): void;
+}
+
+interface Flight {
+  /** The run going on, or the one that just ended while the gap to the next one passes. */
+  turn: Turn;
+  /** The run that follows, for everything asked since the current one began. */
+  next: Turn | null;
+}
+
+function newTurn(): Turn {
+  let resolve!: () => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<void>((done, failed) => {
+    resolve = done;
+    reject = failed;
+  });
+  return { promise, resolve, reject };
 }
 
 const flights = new WeakMap<ScopedSpaceQueryStore, Map<string, Flight>>();
@@ -60,11 +78,12 @@ function markFinished(store: ScopedSpaceQueryStore, key: string, at: number): vo
 }
 
 /**
- * Runs `load` for `key` unless one is already in flight: then it only asks
- * for one trailing run after it and returns the flight's promise, which
- * settles once that trailing run is done. So a stream of events costs at
- * most two loads per key, every finished load is applied, and the last one
- * started after the last event.
+ * Runs `load` for `key` unless one is already in flight: then it asks for one
+ * trailing run after it. The promise settles with the first run that began
+ * after the call, whatever is asked for later, so a steady stream of events
+ * never holds a caller. A stream costs at most two loads per key at a time,
+ * every finished load is applied, and the last one started after the last
+ * event, also when a run before it failed.
  */
 export function coalesceLoad(store: ScopedSpaceQueryStore, key: string, load: () => Promise<void>): Promise<void> {
   let perStore = flights.get(store);
@@ -74,42 +93,58 @@ export function coalesceLoad(store: ScopedSpaceQueryStore, key: string, load: ()
   }
   const running = perStore.get(key);
   if (running !== undefined) {
-    running.again = true;
-    return running.promise;
+    running.next ??= newTurn();
+    return running.next.promise;
   }
-  const flight: Flight = { promise: Promise.resolve(), again: false };
-  const table = perStore;
-  flight.promise = (async () => {
+  const first = newTurn();
+  const flight: Flight = { turn: first, next: null };
+  perStore.set(key, flight);
+  void runFlight(store, key, flight, load, () => void perStore.delete(key));
+  return first.promise;
+}
+
+async function runFlight(
+  store: ScopedSpaceQueryStore,
+  key: string,
+  flight: Flight,
+  load: () => Promise<void>,
+  landed: () => void,
+): Promise<void> {
+  for (;;) {
+    let settle = flight.turn.resolve;
     try {
-      let trailing = false;
-      do {
-        flight.again = false;
-        // F2: the first load of a burst starts at once; the trailing one waits out the gap.
-        if (trailing && key.startsWith("messages:")) {
-          const finished = finishedAt(store, key);
-          if (finished !== undefined) {
-            const wait = SCOPED_LOAD_MIN_GAP_MS - (Date.now() - finished);
-            if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-          }
-        }
-        await load();
-        markFinished(store, key, Date.now());
-        trailing = true;
-      } while (flight.again);
-    } finally {
-      table.delete(key);
+      await load();
+    } catch (error) {
+      const { reject } = flight.turn;
+      settle = () => reject(error);
     }
-  })();
-  table.set(key, flight);
-  return flight.promise;
+    markFinished(store, key, Date.now());
+    if (flight.next === null) {
+      landed();
+      settle();
+      return;
+    }
+    settle();
+    // F2: the first load of a burst starts at once; the trailing one waits out the gap.
+    if (key.startsWith("messages:")) {
+      const finished = finishedAt(store, key);
+      if (finished !== undefined) {
+        const wait = SCOPED_LOAD_MIN_GAP_MS - (Date.now() - finished);
+        if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      }
+    }
+    flight.turn = flight.next;
+    flight.next = null;
+  }
 }
 
 /**
- * The load in flight for `key`, if any, to wait for without asking for another run (a reader that
+ * The newest run asked for `key`, if any, to wait for without asking for another (a reader that
  * only looks at what that load brings, `readNewestScopedMessages`).
  */
 export function flightOf(store: ScopedSpaceQueryStore, key: string): Promise<void> | null {
-  return flights.get(store)?.get(key)?.promise ?? null;
+  const flight = flights.get(store)?.get(key);
+  return flight === undefined ? null : (flight.next ?? flight.turn).promise;
 }
 
 /** Whether a load for `key` is in flight (tests, the trace). */
