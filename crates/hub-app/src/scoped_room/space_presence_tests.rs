@@ -36,7 +36,7 @@ use hub_net::{
     EndpointMode, HubTransportPath, MemoryNetwork, ScopedDialer, ScopedLink, ScopedLinkTransport,
     ScopedListener, ScopedSendStream, read_frame_generic, write_frame_generic,
 };
-use hub_store::{LocalIdentity, RoomScopedLastSeen};
+use hub_store::{LocalIdentity, RoomScopedLastSeen, RoomScopedLastSeenError};
 use tokio::sync::mpsc;
 
 use crate::{HubApp, InitialVaultProtector};
@@ -1090,6 +1090,70 @@ async fn a_store_reopen_has_the_book_store_its_tombstones_again() {
     assert!(tombstone(), "the book stores its tombstone again");
     reopen_after_a_full_disk(&owner, room_id);
     assert!(tombstone(), "the tombstone stored again is on disk");
+}
+
+/// A Space's stored last seen that could not be read stays in the store: a
+/// reopen of the database clears none of it, adds what the book took since,
+/// and has it read again, without the rows of a member removed meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_last_seen_that_failed_to_load_survives_a_store_reopen() {
+    let owner = TestAccount::create("net06-owner").await;
+    let hider = TestAccount::create("net06-hider").await;
+    let removed = TestAccount::create("net06-removed").await;
+    let other = TestAccount::create("net06-other").await;
+    let room_id = space_with_members(&owner, &[&hider, &removed, &other], 1_000);
+    let (hider_id, removed_id, other_id) =
+        (hider.account_id(), removed.account_id(), other.account_id());
+    let at_ms = presence_now_ms() - 5;
+    let hides = PresenceFlags::OFFLINE | PresenceFlags::HIDDEN;
+    let row = |account, flags| {
+        RoomScopedLastSeen::of_state(at_ms, &signed_state(account, room_id, 1, flags, at_ms))
+    };
+    let tombstone = row(&hider, hides);
+    let seen = row(&removed, PresenceFlags::OFFLINE);
+    owner
+        .app
+        .store()
+        .put_room_scoped_last_seen(&[tombstone.clone(), seen.clone()])
+        .expect("store the rows");
+
+    space_presence::load_last_seen_with(&owner.app, room_id, |_| {
+        Err(RoomScopedLastSeenError::Corrupt)
+    });
+    space_presence::load_last_seen_with(&owner.app, room_id, |_| {
+        panic!("a failed read is not repeated at once")
+    });
+    let presence = owner.app.scoped_room_runtime.space_presence();
+    assert_eq!(presence.last_seen_of(room_id, hider_id), None);
+    let taken = signed_state(&other, room_id, 1, PresenceFlags::OFFLINE, at_ms);
+    presence.admit_validated(room_id, vec![taken], at_ms);
+    owner
+        .app
+        .scoped_rooms()
+        .kick_member(&owner.device, room_id, removed_id, 5_000)
+        .expect("the owner kicks the member");
+
+    space_presence::store_reopened(&owner.app);
+    assert_eq!(
+        stored_row(&owner, room_id, hider_id),
+        Some(tombstone.clone())
+    );
+    assert_eq!(stored_row(&owner, room_id, removed_id), Some(seen));
+    assert_eq!(stored_last_seen(&owner, room_id, other_id), Some(at_ms));
+
+    let shown = presence_of(&owner, room_id, hider_id);
+    assert_eq!(shown.last_seen_ms, None, "the hide holds again");
+    assert_eq!(presence.last_seen_of(room_id, hider_id), Some(tombstone));
+    assert_eq!(
+        presence_of(&owner, room_id, other_id).last_seen_ms,
+        Some(at_ms)
+    );
+    assert_eq!(presence.last_seen_of(room_id, removed_id), None);
+    assert_eq!(stored_row(&owner, room_id, removed_id), None);
+
+    // The book now stands for the stored rows: it clears and stores them again.
+    space_presence::store_reopened(&owner.app);
+    assert!(stored_row(&owner, room_id, hider_id).is_some());
 }
 
 /// Review findings P-3 and D-3: going offline holds until the session

@@ -63,7 +63,10 @@
 //!   tree's frames, viewing notices and typing. A newer presence state or
 //!   typing signal of the same device replaces the queued one; past
 //!   [`EPHEMERAL_QUEUE_BUDGET_BYTES`] the oldest are dropped. They are the
-//!   first thing shed.
+//!   first thing shed. One page of a presence answer
+//!   ([`WriterQueue::enqueue_answer`]) is the exception: its end tells the
+//!   asker to go on after it, so its frames are never shed for others, and a
+//!   later page replaces what still waits of it, end included.
 //!
 //! The writer takes C0 first, then realtime, then C1 repair, then C2, then
 //! C1 bulk, then C3 -- except that every [`BULK_SHARE`]th frame goes to bulk while bulk
@@ -179,9 +182,13 @@ pub(super) const SCOPED_SYNC_QUEUE_HARD_CEILING_BYTES: usize =
 /// The memory cap on C0 frames that did not coalesce.
 const SCOPED_SYNC_CONTROL_QUEUE_BUDGET_BYTES: usize = 256 * 1024;
 
-/// The most C3 bytes a queue holds; the oldest leave first. A whole Space's
-/// presence answer at 500 members, 16 frames of 32 states, fits.
+/// The most C3 bytes a queue holds; the oldest leave first.
 const EPHEMERAL_QUEUE_BUDGET_BYTES: usize = 128 * 1024;
+
+/// The most bytes of states one page of a presence answer holds, unless one
+/// account alone has more: half of what C3 may queue, so the other ephemeral
+/// frames keep the rest while the page waits.
+pub(super) const PRESENCE_ANSWER_PAGE_BYTES: usize = EPHEMERAL_QUEUE_BUDGET_BYTES / 2;
 
 /// How long a push of operations this device forwards may wait for the
 /// writer before it is dropped (rust-libp2p's forward deadline): past it,
@@ -337,6 +344,8 @@ pub(super) struct QueuedFrame {
     /// queued, which must be on disk before it is written (module doc
     /// "Delivery evidence waits for the disk").
     durable_mark: Option<u64>,
+    /// Part of a presence answer's page (module doc "Classes", C3).
+    answer: bool,
 }
 
 impl QueuedFrame {
@@ -353,6 +362,7 @@ impl QueuedFrame {
             key,
             expires_at: None,
             durable_mark: None,
+            answer: false,
         })
     }
 }
@@ -504,14 +514,45 @@ impl QueueState {
         self.queues[index].len() + usize::from(self.outstanding[index] > waiting)
     }
 
-    /// Drops the oldest C3 frames while C3 is past its budget, the newest
-    /// always kept.
+    /// Takes `page`, the frames of one page of a presence answer with its
+    /// end last, whole or not at all, in place of what still waits of an
+    /// earlier one (module doc "Classes", C3); whether it was taken.
+    fn admit_answer(&mut self, page: Vec<QueuedFrame>) -> bool {
+        if self.closing
+            || page
+                .iter()
+                .any(|queued| frame_touches(&queued.frame, &self.withheld))
+        {
+            return false;
+        }
+        let index = FrameClass::Ephemeral.index();
+        let mut replaced = 0;
+        self.queues[index].retain(|queued| {
+            if queued.answer {
+                replaced += queued.encoded_len;
+            }
+            !queued.answer
+        });
+        self.outstanding[index] -= replaced;
+        for queued in page {
+            self.outstanding[index] += queued.encoded_len;
+            self.queues[index].push_back(queued);
+        }
+        self.shed_ephemeral();
+        true
+    }
+
+    /// Drops the oldest C3 frames while C3 is past its budget, a presence
+    /// answer's and the newest always kept.
     fn shed_ephemeral(&mut self) {
         let index = FrameClass::Ephemeral.index();
-        while self.outstanding[index] > EPHEMERAL_QUEUE_BUDGET_BYTES
-            && self.queues[index].len() > 1
-            && let Some(oldest) = self.queues[index].pop_front()
-        {
+        while self.outstanding[index] > EPHEMERAL_QUEUE_BUDGET_BYTES {
+            let queue = &mut self.queues[index];
+            let older = queue.len().saturating_sub(1);
+            let sheddable = queue.iter().take(older).position(|queued| !queued.answer);
+            let Some(oldest) = sheddable.and_then(|position| queue.remove(position)) else {
+                return;
+            };
             self.outstanding[index] -= oldest.encoded_len;
             #[cfg(any(test, feature = "scale-lab"))]
             record(super::metrics::SessionEvent::EphemeralDropped);
@@ -825,6 +866,7 @@ fn close_frame(code: RoomScopedCloseCode) -> QueuedFrame {
         key: None,
         expires_at: None,
         durable_mark: None,
+        answer: false,
     }
 }
 
@@ -991,6 +1033,22 @@ impl QueueShared {
         if let Some((context, metadata)) = trace {
             super::sync_trace::frame(context, "queue_admit", &metadata, &admitted);
         }
+        #[cfg(test)]
+        self.observe();
+        admitted
+    }
+
+    /// Takes one page of a presence answer (see
+    /// [`QueueState::admit_answer`]) and wakes the writer.
+    fn admit_answer(&self, page: Vec<QueuedFrame>) -> bool {
+        let admitted = {
+            let mut state = self.state();
+            let admitted = state.admit_answer(page);
+            #[cfg(test)]
+            self.pump_for_test(&mut state);
+            admitted
+        };
+        self.ready.notify_one();
         #[cfg(test)]
         self.observe();
         admitted
@@ -1336,6 +1394,26 @@ impl WriterQueue {
         };
         let queued = QueuedFrame::new(frame, class)?;
         Ok(self.shared().admit(queued, false))
+    }
+
+    /// Queues `page`, one page of a presence answer with its end last, as
+    /// one unit on the C3 class: none of it is shed while it waits, and a
+    /// later page replaces what the writer has not taken of it. `true` once
+    /// queued.
+    pub(super) fn enqueue_answer(
+        &self,
+        page: Vec<RoomScopedFrame>,
+    ) -> Result<bool, ScopedSyncError> {
+        let page = page
+            .into_iter()
+            .map(|frame| {
+                let mut queued = QueuedFrame::new(frame, FrameClass::Ephemeral)?;
+                queued.key = None;
+                queued.answer = true;
+                Ok(queued)
+            })
+            .collect::<Result<Vec<_>, ScopedSyncError>>()?;
+        Ok(self.shared().admit_answer(page))
     }
 
     /// Queues a realtime frame of a Yapp's live session (module doc

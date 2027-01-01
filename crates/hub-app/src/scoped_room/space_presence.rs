@@ -63,7 +63,9 @@
 //! it within [`TOMBSTONE_SYNC_INTERVAL_MS`]; evidence goes there once its
 //! account is offline. A Space's stored rows are read back as its first
 //! session registers, before it reads a frame, never over anything the book
-//! took meanwhile that outranks them. Nothing past the
+//! took meanwhile that outranks them; a read that fails is tried again
+//! [`LOAD_RETRY_MS`] later, and until one succeeds the book never stands for
+//! the stored rows. Nothing past the
 //! [`LAST_SEEN_RETENTION_MS`] (30 days) retention is shown or served, and
 //! the book prunes it, in memory and in the store, once a day
 //! ([`LAST_SEEN_PRUNE_INTERVAL_MS`]). The local
@@ -101,12 +103,15 @@
 //! Space's first request since its book started (decision 78). A
 //! request's first page is answered at most once per
 //! [`PRESENCE_REQUEST_MIN_INTERVAL_MS`] per peer, each page with at most
-//! [`PRESENCE_SNAPSHOT_PAGE_STATES`] states by account -- the held ones,
+//! [`PRESENCE_SNAPSHOT_PAGE_STATES`] states and [`PRESENCE_ANSWER_PAGE_BYTES`]
+//! of them, whole accounts in account order -- the held ones,
 //! this device's own while it shares or hides, and, when asked, the evidence
 //! and tombstones of every account that is offline -- and a
 //! `PresenceRequestEnd` naming the account the next page starts after,
 //! which the asker asks for at once (P-PRESENCE-SCALE): no answer is cut
-//! short. A device asks only while its book is cold.
+//! short. A page and its end wait for the writer as one unit, so an end never
+//! moves the asker past states it was not sent. A device asks only while its
+//! book is cold.
 //!
 //! A `PresenceState` (frame 27) on a topic other than the Space's, or from
 //! a peer that may not read it, is dropped whole (decision 37), and so is
@@ -181,12 +186,13 @@ use std::{
 };
 
 use hub_core::{
+    codec::encode_canonical_body,
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     limits::{
         ALLOWED_CLOCK_SKEW_MS, LAST_SEEN_RETENTION_MS, PRESENCE_RENEWAL_MAX_MS,
         PRESENCE_RENEWAL_MIN_MS, PRESENCE_REQUEST_MIN_INTERVAL_MS, PRESENCE_SNAPSHOT_PAGE_STATES,
         ROOM_SCOPED_SESSION_GOSSIP_ANNOUNCEMENTS, ROOM_SCOPED_SESSION_PRESENCE_QUERY_ACCOUNTS,
-        ROOM_SCOPED_SESSION_PRESENCE_STATES,
+        ROOM_SCOPED_SESSION_PRESENCE_STATES, SIGNED_PRESENCE_STATE_BYTES,
     },
     presence_state::{
         PresenceActivity, PresenceFlags, PresenceIncarnation, PresenceStateExt,
@@ -204,7 +210,9 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{RoomGossipAction, RoomGossipAnnouncement, RoomGossipCore, RoomGossipTimer};
 use hub_room::GovernanceState;
-use hub_store::{MAX_ROOM_SCOPED_LAST_SEEN_PER_PUT, RoomScopedLastSeen};
+use hub_store::{
+    MAX_ROOM_SCOPED_LAST_SEEN_PER_PUT, RoomScopedLastSeen, RoomScopedLastSeenError, Store,
+};
 use tokio::sync::{Notify, broadcast};
 
 use crate::{HubApp, MAX_STATE_INVALIDATION_SCOPES, StateInvalidationScope};
@@ -217,6 +225,7 @@ use super::{
     sync::{ScopedSyncError, WeakWriterQueue, WriterQueue},
     typing,
     voice_presence::{self, presence_now_ms},
+    writer::PRESENCE_ANSWER_PAGE_BYTES,
 };
 
 /// How long after this device asked a peer for its states the states that
@@ -243,6 +252,10 @@ const FLOOR_KEEP_MS: u64 = PRESENCE_RENEWAL_MAX_MS * 5 / 2 + 2 * ALLOWED_CLOCK_S
 
 /// How often a Space's book prunes the last seen past the retention.
 pub(super) const LAST_SEEN_PRUNE_INTERVAL_MS: u64 = 24 * 60 * 60 * 1_000;
+
+/// How long after a Space's stored last seen could not be read it is read
+/// again.
+pub(super) const LOAD_RETRY_MS: u64 = 5_000;
 
 /// The least time between two of a Space's commits that wait for the disk
 /// to hold its tombstones: however many come, they cost the store at most
@@ -530,6 +543,20 @@ struct Shown {
 mod online_count;
 use online_count::OnlineCount;
 
+/// What a Space's book knows of the Space's stored last seen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum StoredLastSeen {
+    #[default]
+    Unread,
+    Reading,
+    /// The last read failed at this time: the store may hold rows the book
+    /// does not.
+    Failed {
+        at_ms: u64,
+    },
+    Read,
+}
+
 /// One Space's book.
 #[derive(Default)]
 struct RoomBook {
@@ -566,9 +593,9 @@ struct RoomBook {
     /// an old activity back but still serves the hide.
     last_seen_proof: BTreeMap<AccountId, SignedPresenceState>,
     /// Whether the Space's stored last seen was read ([`load_last_seen`]).
-    loaded: bool,
+    stored: StoredLastSeen,
     /// When the book next prunes the last seen past the retention, once it
-    /// read the stored last seen.
+    /// tried to read the stored last seen.
     prune_at_ms: Option<u64>,
     /// Whether a tombstone went to the store since the disk last caught up
     /// with it.
@@ -1270,6 +1297,16 @@ impl RoomBook {
         let hides = unsigned.flags.contains(PresenceFlags::HIDDEN);
         self.outranks(unsigned, unsigned.created_at_ms.min(now_ms))
             && (!hides || self.supersedes_held(unsigned))
+    }
+
+    /// When the stored last seen is read again after a read that failed, as
+    /// of `now_ms`; at once when the clock was set back since.
+    fn load_retry_ms(&self, now_ms: u64) -> Option<u64> {
+        match self.stored {
+            StoredLastSeen::Failed { at_ms } if at_ms > now_ms => Some(now_ms),
+            StoredLastSeen::Failed { at_ms } => Some(at_ms.saturating_add(LOAD_RETRY_MS)),
+            StoredLastSeen::Unread | StoredLastSeen::Reading | StoredLastSeen::Read => None,
+        }
     }
 
     /// When the disk is next due to catch up with the book's tombstones.
@@ -2635,9 +2672,8 @@ impl ScopedSpacePresence {
 
     /// Answers `peer`'s request in `room_id` at `now_ms`, with last-seen
     /// evidence and tombstones when `with_last_seen`: one page of the
-    /// accounts after `after`, at most [`PRESENCE_SNAPSHOT_PAGE_STATES`]
-    /// states and never part of an account's, and the account the next page
-    /// starts after, if any remain. `None` for a first page when this device
+    /// accounts after `after`, as [`page_of`] cuts it, and the account the
+    /// next page starts after, if any remain. `None` for a first page when this device
     /// answered the peer's first page less than
     /// [`PRESENCE_REQUEST_MIN_INTERVAL_MS`] ago, and for a later page the
     /// last answer did not name.
@@ -2794,12 +2830,40 @@ impl ScopedSpacePresence {
             .min()
     }
 
-    /// Whether `room_id`'s stored last seen is still to be read: `true` once
-    /// per book, for the caller that reads it.
-    fn begin_load(&self, room_id: RoomId) -> bool {
+    /// Whether `room_id`'s stored last seen is to be read at `now_ms`: `true`
+    /// for the one caller that reads it now, and hands over what it read
+    /// ([`Self::load`]) or that it failed ([`Self::load_failed`]).
+    fn begin_load(&self, room_id: RoomId, now_ms: u64) -> bool {
         let mut book = self.state();
         let room = book.rooms.entry(room_id).or_default();
-        !std::mem::replace(&mut room.loaded, true)
+        let due = room.stored == StoredLastSeen::Unread
+            || room.load_retry_ms(now_ms).is_some_and(|at| now_ms >= at);
+        if due {
+            room.stored = StoredLastSeen::Reading;
+        }
+        due
+    }
+
+    /// Whether a failed read of `room_id`'s stored last seen is due again at
+    /// `now_ms`.
+    fn load_retry_due(&self, room_id: RoomId, now_ms: u64) -> bool {
+        self.state()
+            .rooms
+            .get(&room_id)
+            .and_then(|room| room.load_retry_ms(now_ms))
+            .is_some_and(|at| now_ms >= at)
+    }
+
+    /// Notes that reading `room_id`'s stored last seen failed at `now_ms`:
+    /// what the book took stays, its daily prune runs, and the rows are read
+    /// again [`LOAD_RETRY_MS`] later.
+    fn load_failed(&self, room_id: RoomId, now_ms: u64) {
+        if let Some(room) = self.state().rooms.get_mut(&room_id) {
+            room.stored = StoredLastSeen::Failed { at_ms: now_ms };
+            room.prune_at_ms
+                .get_or_insert(now_ms.saturating_add(LAST_SEEN_PRUNE_INTERVAL_MS));
+            room.wake();
+        }
     }
 
     /// Reads `rows`, `room_id`'s stored last-seen evidence and tombstones,
@@ -2810,6 +2874,7 @@ impl ScopedSpacePresence {
         let mut effects = Effects::default();
         let mut book = self.state();
         let room = book.rooms.entry(room_id).or_default();
+        room.stored = StoredLastSeen::Read;
         room.prune_at_ms
             .get_or_insert(now_ms.saturating_add(LAST_SEEN_PRUNE_INTERVAL_MS));
         let mut change = RoomChange::default();
@@ -2838,14 +2903,22 @@ impl ScopedSpacePresence {
     /// read the stored ones holds what the store should: every row of its
     /// Space is cleared, so no erasure the reopen lost comes back, each one
     /// the book holds is stored again, and the disk catches up with its
-    /// tombstones after.
+    /// tombstones after. A book that did not read them yet clears nothing:
+    /// what it holds is stored beside them, each row where it outranks the
+    /// stored one, and a read that failed is due again at once.
     fn store_reopened(&self) -> Effects {
         let mut effects = Effects::default();
-        let book = self.state();
-        for (room_id, room) in book.rooms.iter().filter(|(_, room)| room.loaded) {
-            effects.clear.push(*room_id);
+        let mut book = self.state();
+        for (room_id, room) in &mut book.rooms {
+            let read = room.stored == StoredLastSeen::Read;
+            if read {
+                effects.clear.push(*room_id);
+            } else if let StoredLastSeen::Failed { at_ms } = &mut room.stored {
+                *at_ms = 0;
+                room.wake();
+            }
+            effects.sync |= read || !room.last_seen.is_empty();
             effects.persist.extend(room.last_seen.values().cloned());
-            effects.sync = true;
         }
         effects
     }
@@ -2916,8 +2989,9 @@ impl ScopedSpacePresence {
     }
 
     /// When `room_id`'s task next has work, in presence milliseconds: the
-    /// soonest expiry, floor, publication, tombstone sync, prune or renewal
-    /// of its book; [`Self::next_timer`] names the gossip tree's.
+    /// soonest expiry, floor, publication, tombstone sync, prune, renewal or
+    /// repeated read of the stored last seen of its book;
+    /// [`Self::next_timer`] names the gossip tree's.
     fn next_due_ms(&self, room_id: RoomId, now_ms: u64) -> Option<u64> {
         let book = self.state();
         let room = book.rooms.get(&room_id)?;
@@ -2932,6 +3006,7 @@ impl ScopedSpacePresence {
             .chain(publish)
             .chain(room.sync_due_ms())
             .chain(room.prune_at_ms)
+            .chain(room.load_retry_ms(now_ms))
             .chain(room.renewal_due_ms(book.sharing, book.local.as_ref(), now_ms))
             .min()
     }
@@ -3838,13 +3913,7 @@ impl SessionPresence {
         ) else {
             return Ok(());
         };
-        for frame in presence_frames(topic, &states) {
-            queue.enqueue_live(frame)?;
-        }
-        queue.enqueue_live(presence_frame(RoomScopedFrameKind::PresenceRequestEnd {
-            topic,
-            next,
-        }))?;
+        queue_answer(queue, topic, &states, next)?;
         Ok(())
     }
 
@@ -4480,6 +4549,9 @@ pub(super) fn tick(app: &Arc<HubApp>, room_id: RoomId, now_ms: u64) {
     runtime
         .governances()
         .release_digest_scratch(room_id, now_ms);
+    if runtime.space_presence().load_retry_due(room_id, now_ms) {
+        load_last_seen(app, room_id);
+    }
     if let Ok(topic) = derive_room_scope_id(&authoring::space_scope(room_id)) {
         let peers = space_readers(app, room_id, &topic);
         runtime
@@ -4519,8 +4591,8 @@ fn weak_session_queues(
 }
 
 /// SW-16: the store opened its database again in place after an I/O error,
-/// losing the last seen and tombstones not on disk yet: every book that
-/// read the stored ones stores again what it holds
+/// losing the last seen and tombstones not on disk yet: every book stores
+/// again what it holds
 /// ([`ScopedSpacePresence::store_reopened`]).
 pub(super) fn store_reopened(app: &HubApp) {
     app.scoped_room_runtime
@@ -4532,33 +4604,40 @@ pub(super) fn store_reopened(app: &HubApp) {
 /// Reads `room_id`'s stored last seen into its book once per book -- as its
 /// first session registers, or as its presence is first asked for -- after
 /// pruning every row past the retention, and drops the rows of accounts that
-/// are no members any more. A read that fails leaves the book without them,
-/// its daily prune scheduled all the same.
+/// are no members any more. A read that fails leaves the book without them
+/// until a later call, or the Space's task, reads them again, no sooner than
+/// [`LOAD_RETRY_MS`] after.
 fn load_last_seen(app: &Arc<HubApp>, room_id: RoomId) {
+    load_last_seen_with(app, room_id, |store| store.room_scoped_last_seen(room_id));
+}
+
+/// [`load_last_seen`], the rows read with `read`.
+pub(super) fn load_last_seen_with(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    read: impl FnOnce(&Store) -> Result<Vec<RoomScopedLastSeen>, RoomScopedLastSeenError>,
+) {
     let Some(now_ms) = presence_now_ms() else {
         return;
     };
-    if !app.scoped_room_runtime.space_presence().begin_load(room_id) {
+    let presence = app.scoped_room_runtime.space_presence();
+    if !presence.begin_load(room_id, now_ms) {
         return;
     }
     if let Err(error) = app.store().prune_room_scoped_last_seen(now_ms) {
         tracing::debug!(?error, "scoped space presence: pruning last seen failed");
     }
-    let rows = app
-        .store()
-        .room_scoped_last_seen(room_id)
-        .unwrap_or_else(|error| {
+    match read(app.store()) {
+        Ok(rows) => presence.load(room_id, rows, now_ms).apply(app),
+        Err(error) => {
             tracing::debug!(
                 room = ?room_id,
                 ?error,
-                "scoped space presence: reading last seen failed; the Space starts without it"
+                "scoped space presence: reading last seen failed; it is read again later"
             );
-            Vec::new()
-        });
-    app.scoped_room_runtime
-        .space_presence()
-        .load(room_id, rows, now_ms)
-        .apply(app);
+            presence.load_failed(room_id, now_ms);
+        }
+    }
     drop_lost(app, room_id);
 }
 
@@ -4671,26 +4750,51 @@ fn gossip_seed() -> u64 {
     u64::from_le_bytes(bytes)
 }
 
-/// `states`, sorted by account and device, cut to one page: at most
-/// [`PRESENCE_SNAPSHOT_PAGE_STATES`] states and never part of an account's,
-/// unless one account alone has more; and the account the next page starts
-/// after, when any remain.
-fn page_of(states: Vec<SignedPresenceState>) -> (Vec<SignedPresenceState>, Option<AccountId>) {
-    if states.len() <= PRESENCE_SNAPSHOT_PAGE_STATES {
+/// `states`, sorted by account and device, cut to one page of whole
+/// accounts: at most [`PRESENCE_SNAPSHOT_PAGE_STATES`] states and
+/// [`PRESENCE_ANSWER_PAGE_BYTES`] encoded, and the account the next page
+/// starts after, when any remain. An account alone past the bytes is a page
+/// of its own, cut only at the most states a page may have.
+fn page_of(mut states: Vec<SignedPresenceState>) -> (Vec<SignedPresenceState>, Option<AccountId>) {
+    let mut bytes = 0;
+    // The states of the accounts that fit whole so far.
+    let mut whole = 0;
+    let mut cut = None;
+    for (index, state) in states.iter().enumerate() {
+        if index > 0 && states[index - 1].unsigned.account_id != state.unsigned.account_id {
+            whole = index;
+        }
+        bytes +=
+            encode_canonical_body(state).map_or(SIGNED_PRESENCE_STATE_BYTES, |body| body.len());
+        let full = index == PRESENCE_SNAPSHOT_PAGE_STATES;
+        if full || (bytes > PRESENCE_ANSWER_PAGE_BYTES && whole > 0) {
+            cut = Some(if whole > 0 { whole } else { index });
+            break;
+        }
+    }
+    let Some(cut) = cut else {
         return (states, None);
-    }
-    let mut cut = PRESENCE_SNAPSHOT_PAGE_STATES;
-    let boundary = states[cut].unsigned.account_id;
-    while cut > 0 && states[cut - 1].unsigned.account_id == boundary {
-        cut -= 1;
-    }
-    if cut == 0 {
-        cut = PRESENCE_SNAPSHOT_PAGE_STATES;
-    }
-    let mut page = states;
-    page.truncate(cut);
-    let next = page.last().map(|state| state.unsigned.account_id);
-    (page, next)
+    };
+    states.truncate(cut);
+    let next = states.last().map(|state| state.unsigned.account_id);
+    (states, next)
+}
+
+/// Queues one page of an answer on `topic`, `states`, and the end naming
+/// `next` as one unit ([`WriterQueue::enqueue_answer`]); whether it was
+/// queued.
+fn queue_answer(
+    queue: &WriterQueue,
+    topic: RoomScopeId,
+    states: &[SignedPresenceState],
+    next: Option<AccountId>,
+) -> Result<bool, ScopedSyncError> {
+    let mut page = presence_frames(topic, states);
+    page.push(presence_frame(RoomScopedFrameKind::PresenceRequestEnd {
+        topic,
+        next,
+    }));
+    queue.enqueue_answer(page)
 }
 
 /// Queues `frames` on `queue` on the live class, while its session runs.
@@ -6242,33 +6346,42 @@ mod tests {
         );
     }
 
+    /// The member number `index` of a large Space.
+    fn numbered(index: u16) -> AccountId {
+        let mut bytes = [0_u8; AccountId::BYTE_LEN];
+        bytes[..2].copy_from_slice(&index.to_be_bytes());
+        bytes[31] = 1;
+        AccountId::from_bytes(bytes)
+    }
+
+    fn encoded_bytes(states: &[SignedPresenceState]) -> usize {
+        states
+            .iter()
+            .map(|state| encode_canonical_body(state).unwrap().len())
+            .sum()
+    }
+
     /// P-PRESENCE-SCALE D1: a large Space's states are answered page by
-    /// page, never splitting an account, each later page only after the one
-    /// before named it.
+    /// page, each within the byte budget and never splitting an account, each
+    /// later page only after the one before named it.
     #[test]
     fn a_request_is_answered_in_pages_that_never_split_an_account() {
         let presence = ScopedSpacePresence::default();
         let states: Vec<SignedPresenceState> = (0..600_u16)
             .flat_map(|index| {
-                let [high, low] = index.to_be_bytes();
                 let mut first = state(0, 1, 1, 1, PresenceFlags::NONE, NOW);
-                let mut bytes = [0_u8; AccountId::BYTE_LEN];
-                bytes[0] = high;
-                bytes[1] = low;
-                bytes[31] = 1;
-                first.unsigned.account_id = AccountId::from_bytes(bytes);
+                first.unsigned.account_id = numbered(index);
                 let mut second = first.clone();
                 second.unsigned.device_id = DeviceId::from_bytes([2; DeviceId::BYTE_LEN]);
                 [first, second]
             })
             .collect();
-        presence.admit(room(), states, Vec::new(), NOW);
+        presence.admit(room(), states.clone(), Vec::new(), NOW);
 
         let peer = account(9);
         let (first, next) = presence
             .answer(room(), peer, false, None, NOW + 1)
             .expect("the first page");
-        assert_eq!(first.len(), PRESENCE_SNAPSHOT_PAGE_STATES);
         let next = next.expect("a second page");
         assert_eq!(
             first.last().map(|state| state.unsigned.account_id),
@@ -6280,15 +6393,166 @@ mod tests {
             None,
             "a page the last answer did not name"
         );
-        let (second, end) = presence
-            .answer(room(), peer, false, Some(next), NOW + 2)
-            .expect("the second page");
-        assert_eq!(first.len() + second.len(), 1_200);
-        assert_eq!(end, None);
-        assert!(
-            second.iter().all(|state| state.unsigned.account_id > next),
-            "no account is split"
-        );
+        let mut answered = first.clone();
+        let mut pages = vec![first];
+        let mut after = Some(next);
+        while let Some(account_id) = after {
+            let (page, next) = presence
+                .answer(room(), peer, false, Some(account_id), NOW + 2)
+                .expect("the page the last answer named");
+            assert!(
+                page.iter()
+                    .all(|state| state.unsigned.account_id > account_id),
+                "no account is split"
+            );
+            answered.extend(page.iter().cloned());
+            pages.push(page);
+            after = next;
+        }
+        assert_eq!(answered, states);
+        for page in &pages {
+            assert!(encoded_bytes(page) <= PRESENCE_ANSWER_PAGE_BYTES);
+        }
+        // Every page but the last is as full as whole accounts allow.
+        let account_bytes = encoded_bytes(&states[..2]);
+        for page in &pages[..pages.len() - 1] {
+            assert!(encoded_bytes(page) + account_bytes > PRESENCE_ANSWER_PAGE_BYTES);
+        }
+    }
+
+    /// One account past the byte budget is a page of its own, whole, and the
+    /// accounts after it follow.
+    #[test]
+    fn an_account_past_the_byte_budget_still_makes_progress() {
+        let large: Vec<SignedPresenceState> = (0..400_u16)
+            .map(|index| {
+                let mut device = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
+                let mut bytes = [1_u8; DeviceId::BYTE_LEN];
+                bytes[..2].copy_from_slice(&index.to_be_bytes());
+                device.unsigned.device_id = DeviceId::from_bytes(bytes);
+                device
+            })
+            .collect();
+        assert!(encoded_bytes(&large) > PRESENCE_ANSWER_PAGE_BYTES);
+        let after = state(2, 1, 1, 1, PresenceFlags::NONE, NOW);
+        let mut states = large.clone();
+        states.push(after.clone());
+        assert_eq!(page_of(states), (large, Some(account(1))));
+        assert_eq!(page_of(vec![after.clone()]), (vec![after], None));
+    }
+
+    /// A 5,000-member Space reaches an asker whose session writes nothing
+    /// while each page waits among more live traffic than the class holds:
+    /// no end names an account whose states, or those before it, were shed.
+    #[test]
+    fn an_answer_s_end_never_outlives_its_states_in_a_stalled_queue() {
+        let presence = ScopedSpacePresence::default();
+        let members: BTreeSet<AccountId> = (1..=5_000).map(numbered).collect();
+        let states = members
+            .iter()
+            .map(|account_id| {
+                let mut online = state(0, 1, 1, 1, PresenceFlags::NONE, NOW);
+                online.unsigned.account_id = *account_id;
+                online
+            })
+            .collect();
+        presence.admit(room(), states, Vec::new(), NOW);
+        let others: Vec<SignedPresenceState> = (1..=32)
+            .map(|device| state(0xFE, device, 1, 1, PresenceFlags::NONE, NOW))
+            .collect();
+        let live = presence_frames(topic(), &others);
+        let queue = WriterQueue::new();
+        let crowd = || {
+            for _ in 0..40 {
+                for frame in &live {
+                    assert!(queue.enqueue_live(frame.clone()).unwrap());
+                }
+            }
+        };
+
+        let mut received = BTreeSet::new();
+        let mut pages = 0;
+        let mut after = None;
+        loop {
+            let (states, next) = presence
+                .answer(room(), account(9), false, after, NOW + 1)
+                .expect("the page asked for");
+            crowd();
+            assert!(queue_answer(&queue, topic(), &states, next).unwrap());
+            crowd();
+            pages += 1;
+            let mut end = None;
+            for frame in queue.drain_queued_for_test() {
+                match frame.kind {
+                    RoomScopedFrameKind::PresenceState { states, .. } => {
+                        received.extend(states.as_slice().iter().map(|s| s.unsigned.account_id));
+                    }
+                    RoomScopedFrameKind::PresenceRequestEnd { next, .. } => {
+                        assert!(end.replace(next).is_none(), "one end per page");
+                        assert!(
+                            members
+                                .iter()
+                                .filter(|member| next.is_none_or(|next| **member <= next))
+                                .all(|member| received.contains(member)),
+                            "the end skips states that were dropped"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            after = end.expect("the page's end");
+            if after.is_none() {
+                break;
+            }
+        }
+        assert!(received.is_superset(&members));
+        assert!(pages <= 16, "{pages} pages for 5,000 members");
+    }
+
+    /// A page that replaces one still waiting takes its end away with it.
+    #[test]
+    fn a_later_answer_replaces_what_waits_of_an_earlier_one() {
+        let queue = WriterQueue::new();
+        let first = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
+        let second = state(2, 1, 1, 1, PresenceFlags::NONE, NOW);
+        queue_answer(&queue, topic(), &[first], Some(account(1))).unwrap();
+        queue_answer(&queue, topic(), std::slice::from_ref(&second), None).unwrap();
+        let kinds: Vec<RoomScopedFrameKind> = queue
+            .drain_queued_for_test()
+            .into_iter()
+            .map(|frame| frame.kind)
+            .collect();
+        let expected = [
+            RoomScopedFrameKind::PresenceState {
+                topic: topic(),
+                states: RoomScopedPresenceStates::new(vec![second]).unwrap(),
+            },
+            RoomScopedFrameKind::PresenceRequestEnd {
+                topic: topic(),
+                next: None,
+            },
+        ];
+        assert_eq!(kinds, expected);
+    }
+
+    /// A failed read of the stored last seen is tried again after a pause,
+    /// by the Space's task too, and never while another read runs.
+    #[test]
+    fn a_failed_read_of_the_stored_last_seen_is_due_again_after_a_pause() {
+        let presence = ScopedSpacePresence::default();
+        assert!(presence.begin_load(room(), NOW));
+        assert!(!presence.begin_load(room(), NOW), "one read at a time");
+        presence.load_failed(room(), NOW);
+        let retry_ms = NOW + LOAD_RETRY_MS;
+        assert_eq!(presence.next_due_ms(room(), NOW), Some(retry_ms));
+        assert!(!presence.load_retry_due(room(), retry_ms - 1));
+        assert!(!presence.begin_load(room(), retry_ms - 1));
+        assert!(presence.load_retry_due(room(), NOW - 1), "a clock set back");
+        assert!(presence.load_retry_due(room(), retry_ms));
+        assert!(presence.begin_load(room(), retry_ms));
+        presence.load(room(), Vec::new(), retry_ms);
+        assert!(!presence.begin_load(room(), retry_ms + LOAD_RETRY_MS));
+        assert!(!presence.load_retry_due(room(), retry_ms + LOAD_RETRY_MS));
     }
 
     /// A dialer gets one bounded lookup per account: online, last seen, and
