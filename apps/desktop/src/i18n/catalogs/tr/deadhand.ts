@@ -62,14 +62,14 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
 
     inactivityTitle: "Uzun süre açılmazsa sil",
     inactivityDescription:
-      "Yappers bu süre boyunca açılmazsa bu cihazdaki Yappers verileri silinir.",
+      "Bu süre boyunca bu cihazda hiçbir hesap kullanmazsan bu hesabın cihazdaki verileri silinir.",
     inactivityLabel: "Şu süre sonra sil",
     inactivityChange: "Süreyi değiştir",
     inactivityOption: (count: number): string => `${count} gün`,
     inactivityDue: (when: string): string =>
-      `O zamana kadar kilidi açmazsan ${when} tarihinde bu cihazdaki Yappers verileri silinir.`,
+      `Bu hesabın cihazdaki verilerini korumak için ${when} öncesinde burada herhangi bir hesabı kullan.`,
     inactivityClock:
-      "Son kilit açılışından sayılır. Saati geri almak bunu bozabilir.",
+      "Bu cihazda en son kullandığın hesap esas alınır. Saati geri almak silmeyi engelleyebilir.",
 
     done: (trigger: TriggerName, mode: "on" | "change" | "off"): string => {
       switch (mode) {
@@ -108,7 +108,7 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
         case "duress":
           return "Bu cihazdaki Yappers verilerini sessizce silecek ikinci bir parola seç.";
         case "inactivity":
-          return "Bu cihazdaki Yappers verilerinin ne kadar süre sonra silineceğini seç.";
+          return "Bu cihazda hiçbir hesap kullanmadığında bu hesabın yerel verilerinin ne zaman silineceğini seç.";
       }
     },
     submit: (mode: "on" | "change" | "off"): string => {
@@ -161,7 +161,7 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
         case "duress":
           return "Kilit açarken girilirse bu cihazdaki Yappers verileri sessizce silinir. Geri alınamaz.";
         case "inactivity":
-          return "Kilit zamanında açılmazsa bu cihazdaki Yappers verileri silinir. Geri alınamaz.";
+          return "Zamanında burada herhangi bir hesap kullanmazsan bu hesabın cihazdaki verileri kalıcı olarak silinir.";
       }
     },
     action: (mode: "on" | "change" | "off"): string => (mode === "on" ? "Aç" : "Kapat"),

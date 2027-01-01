@@ -75,6 +75,10 @@ pub struct ScopedVoiceLevel {
 
 /// The microphone test (see the module doc), held by [`DesktopVoice`].
 pub(super) struct MicTest {
+    /// Grows with each stop from outside the page; an older request of the page no longer counts.
+    pub(super) generation: std::sync::atomic::AtomicU64,
+    /// The window is in the tray, or the phone app in the background.
+    pub(super) hidden: std::sync::atomic::AtomicBool,
     state: AsyncMutex<MicTestState>,
     /// The level, published while the test runs.
     level: watch::Sender<ScopedVoiceLevel>,
@@ -84,6 +88,8 @@ pub(super) struct MicTest {
 
 #[derive(Default)]
 struct MicTestState {
+    /// The [`MicTest::generation`] the page's last request came under.
+    generation: u64,
     /// The UI wants the test.
     wanted: bool,
     /// The UI wants to hear itself; never while a call has the devices.
@@ -103,6 +109,8 @@ struct MicTestState {
 impl MicTest {
     pub(super) fn new() -> Self {
         Self {
+            generation: std::sync::atomic::AtomicU64::new(0),
+            hidden: std::sync::atomic::AtomicBool::new(false),
             state: AsyncMutex::new(MicTestState::default()),
             level: watch::Sender::new(ScopedVoiceLevel::default()),
             status: watch::Sender::new(ScopedVoiceMicTestResponse::default()),
@@ -131,14 +139,31 @@ impl DesktopVoice {
     /// after a failure tries the devices once more.
     pub(super) async fn set_mic_test(
         self: &Arc<Self>,
+        owner: &crate::state::DesktopState,
+        generation: u64,
         wanted: bool,
         hearing: bool,
         selection: VoiceDeviceSelection,
     ) -> ScopedVoiceMicTestResponse {
         let mut test = self.mic_test.state.lock().await;
+        if generation
+            != self
+                .mic_test
+                .generation
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return self.mic_response(&test);
+        }
+        let wanted = wanted
+            && !owner.app_ui_locked()
+            && !self
+                .mic_test
+                .hidden
+                .load(std::sync::atomic::Ordering::Acquire);
         if !test.wanted {
             test.metered = None;
         }
+        test.generation = generation;
         test.wanted = wanted;
         test.hearing = wanted && hearing;
         test.selection = selection;
@@ -176,8 +201,12 @@ impl DesktopVoice {
     }
 
     /// Stops the test and its devices, as the desktop shuts down.
-    pub(super) async fn stop_mic_test(&self) {
+    pub(super) async fn stop_mic_test(&self, generation: Option<u64>) {
         let mut test = self.mic_test.state.lock().await;
+        // A fresh page session may have opened before the queued stop acquired the lock.
+        if generation.is_some_and(|value| value == test.generation) {
+            return;
+        }
         test.wanted = false;
         test.hearing = false;
         test.metered = None;

@@ -67,14 +67,14 @@ export const deadhandMessages = {
 
     inactivityTitle: "Excluir após tempo ausente",
     inactivityDescription:
-      "Se o Yappers não for desbloqueado por este período, os dados dele neste dispositivo são excluídos.",
+      "Se você não usar nenhuma conta neste dispositivo por esse período, os dados locais desta conta serão apagados.",
     inactivityLabel: "Excluir após",
     inactivityChange: "Mudar período",
     inactivityOption: (count: number): string => days(count),
     inactivityDue: (when: string): string =>
-      `Os dados do Yappers neste dispositivo são excluídos em ${when}, a menos que você desbloqueie antes.`,
+      `Use qualquer conta aqui antes de ${when} para manter os dados desta conta neste dispositivo.`,
     inactivityClock:
-      "Conta a partir do seu último desbloqueio. Voltar o relógio pode burlar isso.",
+      "Conta desde o último uso de qualquer conta aqui. Atrasar o relógio pode impedir a exclusão.",
 
     done: (trigger: DeadhandTriggerName, mode: DeadhandModeName): string => {
       const name = TRIGGER_NAMES[trigger];
@@ -125,7 +125,7 @@ export const deadhandMessages = {
         case "duress":
           return "Escolha uma segunda senha que exclui silenciosamente os dados do Yappers neste dispositivo.";
         case "inactivity":
-          return "Escolha por quanto tempo o Yappers pode ficar sem ser aberto antes que os dados dele neste dispositivo sejam excluídos.";
+          return "Escolha quanto tempo você pode ficar sem usar nenhuma conta aqui antes de apagar os dados locais desta conta.";
       }
     },
     submit: (mode: DeadhandModeName): string => {
@@ -180,7 +180,7 @@ export const deadhandMessages = {
         case "duress":
           return "Digitá-la no desbloqueio exclui silenciosamente os dados do Yappers neste dispositivo. Isso não pode ser desfeito.";
         case "inactivity":
-          return "Os dados do Yappers neste dispositivo são excluídos se ele não for desbloqueado a tempo. Isso não pode ser desfeito.";
+          return "Se você não usar nenhuma conta aqui a tempo, os dados locais desta conta serão apagados para sempre.";
       }
     },
     action: (mode: DeadhandModeName): string => (mode === "on" ? "Ativar" : "Desativar"),

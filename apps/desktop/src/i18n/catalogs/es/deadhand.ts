@@ -74,14 +74,14 @@ export const deadhandMessages = {
 
     inactivityTitle: "Borrar tras un tiempo sin usar",
     inactivityDescription:
-      "Si Yappers no se desbloquea durante este tiempo, se borran sus datos en este dispositivo.",
+      "Si no usas ninguna cuenta en este dispositivo durante ese tiempo, se borrarán los datos locales de esta cuenta.",
     inactivityLabel: "Borrar tras",
     inactivityChange: "Cambiar periodo",
     inactivityOption: (count: number): string => days(count),
     inactivityDue: (when: string): string =>
-      `Los datos de Yappers en este dispositivo se borrarán ${when}, a menos que lo desbloquees antes.`,
+      `Usa cualquier cuenta aquí antes de ${when} para conservar los datos de esta cuenta en este dispositivo.`,
     inactivityClock:
-      "Cuenta desde tu último desbloqueo. Atrasar el reloj puede evitarlo.",
+      "Cuenta desde el último uso de cualquier cuenta aquí. Atrasar el reloj puede impedir el borrado.",
 
     done: (trigger: DeadhandTriggerName, mode: DeadhandModeName): string => {
       switch (trigger) {
@@ -152,7 +152,7 @@ export const deadhandMessages = {
         case "duress":
           return "Elige una segunda contraseña que borre en silencio los datos de Yappers en este dispositivo.";
         case "inactivity":
-          return "Elige cuánto tiempo puede pasar Yappers sin abrirse antes de borrar sus datos en este dispositivo.";
+          return "Elige cuánto tiempo puedes pasar sin usar ninguna cuenta aquí antes de borrar los datos locales de esta cuenta.";
       }
     },
     submit: (mode: DeadhandModeName): string => {
@@ -207,7 +207,7 @@ export const deadhandMessages = {
         case "duress":
           return "Introducirla al desbloquear borra en silencio los datos de Yappers en este dispositivo. No se puede deshacer.";
         case "inactivity":
-          return "Los datos de Yappers en este dispositivo se borran si no se desbloquea a tiempo. No se puede deshacer.";
+          return "Si no usas ninguna cuenta aquí a tiempo, se borrarán para siempre los datos locales de esta cuenta.";
       }
     },
     action: (mode: DeadhandModeName): string => (mode === "on" ? "Activar" : "Desactivar"),

@@ -35,6 +35,57 @@ fn store(directory: &Path, stored: StoredDeadhand) {
     store_settings(directory, &stored).unwrap();
 }
 
+#[tokio::test]
+async fn daily_use_of_another_account_keeps_a_closed_account_across_starts() {
+    for active in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        drop(password_account(path, "app password"));
+        store(
+            path,
+            StoredDeadhand {
+                inactivity_days: Some(3),
+                last_unlocked_ms: T0,
+                ..StoredDeadhand::default()
+            },
+        );
+        for day in 1..=6 {
+            let now = T0 + day * DAY_MS;
+            if active {
+                DeadhandSettings::record_closed_slot_presence(path, now).unwrap();
+            }
+            let result = deadhand_start(path, now, &[], None).await.unwrap();
+            if !active && day >= 4 && matches!(&result, DeadhandStart::InactivityWipe) {
+                break;
+            }
+            assert_eq!(result, DeadhandStart::Continue);
+            assert!(active || day < 6);
+        }
+    }
+}
+
+#[test]
+fn closed_presence_skips_disabled_and_marked_accounts() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    DeadhandSettings::record_closed_slot_presence(path, T0).unwrap();
+    assert!(entries(path).is_empty());
+    let stored = StoredDeadhand {
+        inactivity_days: Some(3),
+        last_unlocked_ms: T0,
+        ..StoredDeadhand::default()
+    };
+    store(path, stored);
+    write_wipe_incomplete(path).unwrap();
+    DeadhandSettings::record_closed_slot_presence(path, T0 + DAY_MS).unwrap();
+    assert_eq!(load_settings(path).unwrap().last_unlocked_ms, T0);
+    clear_wipe_incomplete(path).unwrap();
+    write_wipe_marker(path).unwrap();
+    DeadhandSettings::record_closed_slot_presence(path, T0 + DAY_MS).unwrap();
+    assert_eq!(load_settings(path).unwrap().last_unlocked_ms, T0);
+    assert!(wipe_pending(path));
+}
+
 fn entries(directory: &Path) -> Vec<String> {
     let mut names = fs::read_dir(directory)
         .unwrap()

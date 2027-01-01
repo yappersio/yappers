@@ -1,11 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { ScopedVoiceDevicesResponse } from "../../bridge/scopedVoiceBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, hasPart, isChecked, textContent } from "../../test/markup";
 
-import { ScopedVoiceSettingsControls } from "./ScopedVoiceSettings";
+import { ScopedVoiceSettingsControls, watchVoiceDevices } from "./ScopedVoiceSettings";
 import {
   DEFAULT_SCOPED_VOICE_SHORTCUT_PREFERENCE,
   type ScopedVoiceShortcutPreference,
@@ -22,6 +22,29 @@ const DEVICES: ScopedVoiceDevicesResponse = {
   selectedInputDeviceId: "mic-1",
   selectedOutputDeviceId: null,
 };
+
+it("merges device changes and cancels a pending refresh on close", () => {
+  vi.useFakeTimers();
+  const devices = new EventTarget();
+  const reload = vi.fn();
+  const stop = watchVoiceDevices(devices, reload);
+  try {
+    devices.dispatchEvent(new Event("devicechange"));
+    vi.advanceTimersByTime(200);
+    devices.dispatchEvent(new Event("devicechange"));
+    vi.advanceTimersByTime(299);
+    expect(reload).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(reload).toHaveBeenCalledTimes(1);
+    devices.dispatchEvent(new Event("devicechange"));
+    stop();
+    vi.advanceTimersByTime(300);
+    expect(reload).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});
 
 function render({
   devices = DEVICES,

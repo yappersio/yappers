@@ -35,6 +35,8 @@ pub(crate) struct AccountHost {
     /// Wakes every waiter when the phase changes: a push wake waits on it for an open or a
     /// swap to end (H2).
     phase_changed: tokio::sync::Notify,
+    /// When the other accounts last heard that the person is here ([`Self::record_other_accounts`]).
+    last_sweep_ms: AtomicU64,
     /// One swap, open, retry or remove at a time.
     pub(crate) swap: tokio::sync::Mutex<()>,
     /// The session the page is bound to; 0 while no page is bound.
@@ -365,6 +367,7 @@ impl AccountHost {
             root: root.to_path_buf(),
             current: RwLock::new(Phase::Opening),
             phase_changed: tokio::sync::Notify::new(),
+            last_sweep_ms: AtomicU64::new(0),
             swap: tokio::sync::Mutex::new(()),
             ui_session: AtomicU64::new(0),
             in_flight: Arc::new(InFlight::new()),
@@ -488,6 +491,48 @@ impl AccountHost {
     /// Whether the failure belongs to the accounts root rather than one slot.
     pub(crate) fn root_failed(&self) -> bool {
         matches!(&*self.read(), Phase::Failed { slot: None, .. })
+    }
+
+    /// The person uses `state`'s account now: the inactivity wipe of every other account on this
+    /// device counts from here too. It runs on a blocking worker, under the same lock as switches
+    /// and removals.
+    pub(crate) fn record_other_accounts(&self, state: &Arc<DesktopState>, now: u64, interval: u64) {
+        let _swap = self.swap.blocking_lock();
+        if !self
+            .current()
+            .is_some_and(|current| Arc::ptr_eq(&current, state))
+        {
+            return;
+        }
+        let Some(active) = self.current_slot() else {
+            return;
+        };
+        let last = self.last_sweep_ms.load(Ordering::Relaxed);
+        if last != 0 && now >= last && now - last < interval {
+            return;
+        }
+        self.last_sweep_ms.store(now, Ordering::Relaxed);
+        for entry in self.entries().unwrap_or_default() {
+            let Ok(slot) = SlotId::parse(&entry.slot) else {
+                continue;
+            };
+            if slot == active {
+                continue;
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                let inactive = self.inactive.blocking_lock();
+                if inactive.running.contains_key(&slot) || inactive.starting.contains(&slot) {
+                    continue;
+                }
+            }
+            if let Some(dir) = self.slot_dir(&slot)
+                && let Err(error) =
+                    hub_app::DeadhandSettings::record_closed_slot_presence(&dir, now)
+            {
+                tracing::warn!(%error, "could not record account activity");
+            }
+        }
     }
 
     /// The slot the phase names, else the registry's active one. The picker names none: its
@@ -2281,6 +2326,18 @@ impl AccountHost {
             .await
     }
 
+    /// The swap that follows an account's own wipe. Nobody asked for it, so it is no sign that
+    /// the person is here.
+    pub(crate) async fn swap_after_wipe(
+        &self,
+        app: &AppHandle,
+        target: SlotId,
+    ) -> Result<(), CommandError> {
+        self.swap_impl(target, true, &AppPlatform(app))
+            .await
+            .map(|_| ())
+    }
+
     /// Swaps the open account to `target` under the one swap lock.
     pub(crate) async fn swap_to(
         &self,
@@ -2288,9 +2345,11 @@ impl AccountHost {
         target: SlotId,
         force: bool,
     ) -> Result<(), CommandError> {
-        self.swap_impl(target, force, &AppPlatform(app))
-            .await
-            .map(|_| ())
+        self.swap_impl(target, force, &AppPlatform(app)).await?;
+        if let Some(state) = self.current() {
+            state.account_foreground();
+        }
+        Ok(())
     }
 
     /// Finishes the drain a timed-out iOS swap could not finish, then opens the slot the

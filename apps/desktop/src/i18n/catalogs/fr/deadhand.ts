@@ -67,14 +67,14 @@ export const deadhandMessages = {
 
     inactivityTitle: "Effacer après une absence",
     inactivityDescription:
-      "Si Yappers n'est pas déverrouillé pendant cette durée, ses données sur cet appareil sont supprimées.",
+      "Si tu n’utilises aucun compte sur cet appareil pendant cette durée, les données locales de ce compte seront supprimées.",
     inactivityLabel: "Effacer après",
     inactivityChange: "Changer la durée",
     inactivityOption: (count: number): string => days(count),
     inactivityDue: (when: string): string =>
-      `Les données de Yappers sur cet appareil seront supprimées le ${when}, sauf si tu le déverrouilles avant.`,
+      `Utilise un compte ici avant le ${when} pour garder les données de ce compte sur cet appareil.`,
     inactivityClock:
-      "Compté depuis ton dernier déverrouillage. Reculer l'horloge peut le contourner.",
+      "Le délai part de la dernière utilisation d’un compte ici. Reculer l’horloge peut empêcher la suppression.",
 
     done: (trigger: DeadhandTriggerName, mode: DeadhandModeName): string => {
       const name = TRIGGER_NAMES[trigger];
@@ -125,7 +125,7 @@ export const deadhandMessages = {
         case "duress":
           return "Choisis un second mot de passe qui supprime silencieusement les données de Yappers sur cet appareil.";
         case "inactivity":
-          return "Choisis combien de temps Yappers peut rester fermé avant que ses données sur cet appareil soient supprimées.";
+          return "Choisis après combien de temps sans utiliser de compte ici les données locales de ce compte seront supprimées.";
       }
     },
     submit: (mode: DeadhandModeName): string => {
@@ -180,7 +180,7 @@ export const deadhandMessages = {
         case "duress":
           return "Le saisir au déverrouillage supprime silencieusement les données de Yappers sur cet appareil. C'est irréversible.";
         case "inactivity":
-          return "Les données de Yappers sur cet appareil sont supprimées s'il n'est pas déverrouillé à temps. C'est irréversible.";
+          return "Si tu n’utilises aucun compte ici à temps, les données locales de ce compte seront définitivement supprimées.";
       }
     },
     action: (mode: DeadhandModeName): string => (mode === "on" ? "Activer" : "Désactiver"),

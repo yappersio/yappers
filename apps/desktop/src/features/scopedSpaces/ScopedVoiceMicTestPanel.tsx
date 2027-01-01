@@ -1,4 +1,5 @@
 import { TriangleAlert } from "lucide-react";
+import { useAppLockPhase } from "../lock/appLockStore";
 import { useEffect, type ReactNode } from "react";
 
 import {
@@ -204,10 +205,20 @@ export function ScopedVoiceMicTestPanel() {
   const sensitivity = useShownInputSensitivity();
   const sensitivityErrorCode = useScopedVoiceSensitivityStore((state) => state.errorCode);
 
+  const phase = useAppLockPhase();
   useEffect(() => {
-    void scopedVoiceMicTestController.open();
-    return () => scopedVoiceMicTestController.close();
-  }, []);
+    const controller = scopedVoiceMicTestController;
+    function sync() {
+      if (phase === "open" && document.visibilityState === "visible") void controller.open();
+      else controller.close();
+    }
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      document.removeEventListener("visibilitychange", sync);
+      controller.close();
+    };
+  }, [phase]);
 
   return (
     <ScopedVoiceMicTestControls

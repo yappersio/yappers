@@ -46,6 +46,20 @@ const SYSTEM_DEFAULT = "";
 const VOICE_ACTIVITY = "voice_activity";
 const PUSH_TO_TALK = "push_to_talk";
 
+/** Calls `reload` once a burst of device changes is over, until the returned stop. */
+export function watchVoiceDevices(devices: EventTarget | undefined, reload: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  function changed() {
+    clearTimeout(timer);
+    timer = setTimeout(reload, 300);
+  }
+  devices?.addEventListener("devicechange", changed);
+  return () => {
+    devices?.removeEventListener("devicechange", changed);
+    clearTimeout(timer);
+  };
+}
+
 /**
  * The voice settings (design-system 10.3, 10.12.5), shared by the settings
  * popover of the voice panel and the stage bar and by the settings page's
@@ -72,7 +86,23 @@ export function ScopedVoiceSettings() {
 
   useEffect(() => {
     if (accountId === null) return;
-    void loadScopedVoiceDevices(scopedVoiceStore);
+    const reload = () => void loadScopedVoiceDevices(scopedVoiceStore);
+    reload();
+    let pending = false;
+    const stop = watchVoiceDevices(navigator.mediaDevices, () => {
+      pending = scopedVoiceStore.getState().devicesStatus === "loading";
+      if (!pending) reload();
+    });
+    const unsubscribe = scopedVoiceStore.subscribe(state => {
+      if (pending && state.devicesStatus !== "loading" && state.accountId === accountId) {
+        pending = false;
+        reload();
+      }
+    });
+    return () => {
+      stop();
+      unsubscribe();
+    };
   }, [accountId, activation]);
 
   return (

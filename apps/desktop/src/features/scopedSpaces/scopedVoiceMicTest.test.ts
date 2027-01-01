@@ -258,6 +258,22 @@ describe("the microphone test controller", () => {
     expect(store.getState().status).toEqual(listening);
   });
 
+  it("resumes listening without hearing oneself after a cover closes", async () => {
+    const micTest = vi.fn().mockResolvedValue(listening);
+    const controller = createScopedVoiceMicTest({
+      store: createScopedVoiceMicTestStore(),
+      micTest,
+      listenLevel: () => Promise.resolve(() => {}),
+      listenStatus: () => Promise.resolve(() => {}),
+    });
+    await controller.open();
+    await controller.refresh(true);
+    controller.close();
+    await controller.open();
+    expect(micTest.mock.calls).toEqual([[true, false], [true, true], [false, false], [true, false]]);
+    controller.close();
+  });
+
   it("ignores events of a session that has ended", async () => {
     const { controller, answer, store, status, level } = harness();
     const opening = controller.open();

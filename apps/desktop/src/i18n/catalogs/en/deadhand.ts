@@ -66,14 +66,14 @@ export const deadhandMessages = {
 
     inactivityTitle: "Wipe after time away",
     inactivityDescription:
-      "If Yappers isn't unlocked for this long, its data on this device is deleted.",
+      "If you go this long without using any account on this device, this account’s data is deleted from this device.",
     inactivityLabel: "Wipe after",
     inactivityChange: "Change period",
     inactivityOption: (count: number): string => days(count),
     inactivityDue: (when: string): string =>
-      `Yappers data on this device is deleted on ${when} unless you unlock before then.`,
+      `Use any account here before ${when} to keep this account’s data on this device.`,
     inactivityClock:
-      "Counts from your last unlock. Setting the clock back can defeat it.",
+      "Counts from the last use of any account here. Setting the clock back can defeat it.",
 
     done: (trigger: DeadhandTriggerName, mode: DeadhandModeName): string => {
       const name = TRIGGER_NAMES[trigger];
@@ -124,7 +124,7 @@ export const deadhandMessages = {
         case "duress":
           return "Choose a second password that silently deletes Yappers data on this device.";
         case "inactivity":
-          return "Choose how long Yappers can go unopened before its data on this device is deleted.";
+          return "Choose how long you can leave all accounts unused before this account’s data is deleted from this device.";
       }
     },
     submit: (mode: DeadhandModeName): string => {
@@ -179,7 +179,7 @@ export const deadhandMessages = {
         case "duress":
           return "Entering it at unlock silently deletes Yappers data on this device. It can't be undone.";
         case "inactivity":
-          return "Yappers data on this device is deleted if it isn't unlocked in time. It can't be undone.";
+          return "If you use no account here in time, this account’s data is permanently deleted from this device.";
       }
     },
     action: (mode: DeadhandModeName): string => (mode === "on" ? "Turn on" : "Turn off"),

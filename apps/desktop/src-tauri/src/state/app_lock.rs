@@ -269,6 +269,7 @@ impl DesktopState {
         let status = self.require_app_password()?;
         if !status.keys_sealed() && !self.app_lock.locked() {
             self.record_deadhand_presence(now_ms());
+            self.unlocked_presence();
         }
         let account = *self
             .account
@@ -292,6 +293,7 @@ impl DesktopState {
         self.cancel_open_pairing_invitation();
         self.app.close_app_password_root();
         self.app_lock.set_locked(true);
+        self.stop_voice_test();
         // #173 D5: locking the app closes the Locked chats session too.
         self.chat_lock.close();
         self.deadhand_wake();
@@ -323,6 +325,7 @@ impl DesktopState {
             self.app.release_unlock_root();
         }
         self.app_lock.set_locked(false);
+        self.unlocked_presence();
         self.deadhand_moved();
         Ok(AppUnlock::Unlocked {
             status: self.app_lock_status()?,
@@ -385,6 +388,7 @@ impl DesktopState {
             self.chat_lock.unlock_all(&self.app);
         }
         self.app_lock.set_locked(false);
+        self.unlocked_presence();
         self.deadhand_moved();
         self.app_lock_status()
     }
@@ -429,6 +433,7 @@ impl DesktopState {
     /// Locks the UI for a wipe: nothing stays on screen behind it.
     pub(super) fn lock_for_wipe(&self) {
         self.app_lock.set_locked(true);
+        self.stop_voice_test();
         self.deadhand_wake();
     }
 
@@ -568,6 +573,7 @@ impl DesktopState {
             .await
             .map_err(map_app_password_error)?;
         self.app_lock.set_locked(false);
+        self.unlocked_presence();
         self.deadhand_moved();
         Ok(AppUnlock::Unlocked {
             status: self.app_lock_status()?,

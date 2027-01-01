@@ -179,6 +179,21 @@ pub struct DeadhandSettings {
 }
 
 impl DeadhandSettings {
+    /// Records use of another account while the caller holds the account switch lock.
+    pub fn record_closed_slot_presence(data_dir: &Path, now_ms: u64) -> Result<(), DeadhandError> {
+        if wipe_marker_present(data_dir)? || wipe_incomplete_present(data_dir)? {
+            return Ok(());
+        }
+        let mut stored = load_settings(data_dir)?;
+        if stored.inactivity_days.is_none() {
+            return Ok(());
+        }
+        stored.last_unlocked_ms = now_ms.max(stored.last_unlocked_ms);
+        store_activity(data_dir, stored.last_unlocked_ms)?;
+        run_counters().remove(data_dir);
+        store_settings(data_dir, &stored)
+    }
+
     /// The system-wide shortcut that asks for the password and wipes; `None`
     /// while the panic trigger is off.
     #[must_use]

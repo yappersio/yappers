@@ -1206,8 +1206,40 @@ impl DesktopState {
         active: bool,
         hearing: bool,
     ) -> ScopedVoiceMicTestResponse {
+        let generation = self
+            .voice
+            .mic_test
+            .generation
+            .load(std::sync::atomic::Ordering::Acquire);
         let selection = self.voice.media.lock().await.devices.clone();
-        self.voice.set_mic_test(active, hearing, selection).await
+        self.voice
+            .set_mic_test(self, generation, active, hearing, selection)
+            .await
+    }
+
+    /// The window went to the tray or the phone app to the background (`hidden`), or came back:
+    /// no microphone test runs where nobody sees it.
+    pub(crate) fn mic_test_hidden(&self, hidden: bool) {
+        self.voice
+            .mic_test
+            .hidden
+            .store(hidden, std::sync::atomic::Ordering::Release);
+        if hidden {
+            self.stop_voice_test();
+        }
+    }
+
+    /// Stops the microphone test from a place that cannot wait, whatever the page still asks.
+    pub(super) fn stop_voice_test(&self) {
+        let voice = Arc::clone(&self.voice);
+        let generation = voice
+            .mic_test
+            .generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            .wrapping_add(1);
+        crate::crash_capture::spawn_logged(async move {
+            voice.stop_mic_test(Some(generation)).await;
+        });
     }
 
     /// Follows the microphone test's input level.
@@ -1367,7 +1399,7 @@ impl DesktopState {
     /// Leaves the voice channel and shuts its devices down as the desktop
     /// shuts down, while the network can still carry the leaving state.
     pub(super) async fn shutdown_voice(&self) {
-        self.voice.stop_mic_test().await;
+        self.voice.stop_mic_test(None).await;
         let mut media = self.voice.media.lock().await;
         let _ = self.app.scoped_rooms().leave_voice();
         DesktopVoice::detach(&mut media).await;
@@ -3126,6 +3158,22 @@ mod tests {
             state.scoped_voice_peer_volumes().await.volumes.len(),
             999,
             "a default volume frees its place"
+        );
+    }
+
+    #[tokio::test]
+    async fn late_mic_requests_cannot_start_behind_a_cover() {
+        let (_directory, state, _audio) = voice_state().await;
+        state.mic_test_hidden(true);
+        assert_eq!(
+            json(state.scoped_voice_mic_test(true, true).await)["active"],
+            false
+        );
+        state.mic_test_hidden(false);
+        state.lock_for_wipe();
+        assert_eq!(
+            json(state.scoped_voice_mic_test(true, true).await)["active"],
+            false
         );
     }
 

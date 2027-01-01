@@ -216,7 +216,7 @@ pub(crate) async fn wipe_and_restart(
             let app = app.clone();
             let swap = tauri::async_runtime::spawn(async move {
                 let host = app.state::<crate::account_host::AccountHost>();
-                if let Err(error) = host.swap_to(&app, next, true).await {
+                if let Err(error) = host.swap_after_wipe(&app, next).await {
                     tracing::warn!(
                         ?error,
                         "the swap after an inactivity wipe failed; restarting"
@@ -296,6 +296,18 @@ pub(crate) fn install(
     if state.deadhand_wiped_at_start() {
         crate::received_file_safety::wipe_mobile_caches(app);
     }
+    // The focus or resume that began this start came before the account was open.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let in_front = app
+        .get_webview_window(MAIN_WINDOW_LABEL)
+        .is_some_and(|window| window.is_focused().unwrap_or(false));
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let in_front = app
+        .try_state::<AccountHost>()
+        .is_some_and(|host| host.foreground());
+    if in_front {
+        state.account_foreground();
+    }
     let app = app.clone();
     runtime.spawn("deadhand-timer", async move {
         // Code review P5 #7: it sleeps until its next deadline, or until its settings, the
@@ -309,6 +321,16 @@ pub(crate) fn install(
             .await
             {
                 return;
+            }
+            let (presence, interval) = state.take_device_presence();
+            if presence != 0 {
+                let handle = app.clone();
+                let active = std::sync::Arc::clone(&state);
+                crate::crash_capture::spawn_blocking_logged(move || {
+                    if let Some(host) = handle.try_state::<AccountHost>() {
+                        host.record_other_accounts(&active, presence, interval);
+                    }
+                });
             }
             let wait = state.deadhand_next_wait();
             tokio::select! {

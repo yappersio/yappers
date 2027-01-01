@@ -67,14 +67,14 @@ export const deadhandMessages = {
 
     inactivityTitle: "Löschen bei Inaktivität",
     inactivityDescription:
-      "Wenn Yappers so lange nicht entsperrt wird, werden seine Daten auf diesem Gerät gelöscht.",
+      "Wenn du so lange kein Konto auf diesem Gerät nutzt, werden die lokalen Daten dieses Kontos gelöscht.",
     inactivityLabel: "Löschen bei Inaktivität",
     inactivityChange: "Zeitraum ändern",
     inactivityOption: (count: number): string => days(count),
     inactivityDue: (when: string): string =>
-      `Die Yappers-Daten auf diesem Gerät werden am ${when} gelöscht, wenn du nicht vorher entsperrst.`,
+      `Nutze vor dem ${when} ein beliebiges Konto auf diesem Gerät, um die lokalen Daten dieses Kontos zu behalten.`,
     inactivityClock:
-      "Zählt ab deiner letzten Entsperrung. Eine zurückgestellte Uhr kann das umgehen.",
+      "Es zählt die letzte Nutzung eines beliebigen Kontos hier. Eine zurückgestellte Uhr kann das Löschen verhindern.",
 
     done: (trigger: DeadhandTriggerName, mode: DeadhandModeName): string => {
       const name = TRIGGER_NAMES[trigger];
@@ -126,7 +126,7 @@ export const deadhandMessages = {
         case "duress":
           return "Wähle ein zweites Passwort, das still die Yappers-Daten auf diesem Gerät löscht.";
         case "inactivity":
-          return "Wähle, wie lange Yappers ungeöffnet bleiben darf, bevor seine Daten auf diesem Gerät gelöscht werden.";
+          return "Wähle, wie lange du hier kein Konto nutzen kannst, bevor die lokalen Daten dieses Kontos gelöscht werden.";
       }
     },
     submit: (mode: DeadhandModeName): string => {
@@ -182,7 +182,7 @@ export const deadhandMessages = {
         case "duress":
           return "Beim Entsperren eingegeben, löscht es still die Yappers-Daten auf diesem Gerät. Das kann nicht rückgängig gemacht werden.";
         case "inactivity":
-          return "Die Yappers-Daten auf diesem Gerät werden gelöscht, wenn es nicht rechtzeitig entsperrt wird. Das kann nicht rückgängig gemacht werden.";
+          return "Nutzt du hier kein Konto rechtzeitig, werden die lokalen Daten dieses Kontos endgültig gelöscht.";
       }
     },
     action: (mode: DeadhandModeName): string => (mode === "on" ? "Einschalten" : "Ausschalten"),

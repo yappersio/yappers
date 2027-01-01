@@ -391,6 +391,10 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
         } if label == MAIN_WINDOW_LABEL => {
             crate::invalidation::set_foreground(foreground);
             if let Some(state) = crate::account_host::current(app.app_handle()) {
+                if foreground {
+                    state.mic_test_hidden(false);
+                    state.account_foreground();
+                }
                 state.foreground_changed(foreground);
             }
         }
@@ -401,6 +405,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
         } if should_hide_on_close(&label, app.state::<QuitCoordinator>().phase()) => {
             api.prevent_close();
             if let Some(state) = crate::account_host::current(app.app_handle()) {
+                state.mic_test_hidden(true);
                 state.foreground_changed(false);
                 // #173 D5: hiding to the tray closes the Locked chats session.
                 state.chat_lock_close();
@@ -568,6 +573,10 @@ pub(crate) fn show_main_window(app: &AppHandle) {
     app.state::<RevealLatch>().mark();
     app.state::<TrayHidden>().set(false);
     set_webview_dormant(app, false);
+    // Before the page hears that it is visible and asks for its microphone test again.
+    if let Some(state) = crate::account_host::current(app) {
+        state.mic_test_hidden(false);
+    }
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.unminimize();
         crate::window_bounds::fit_restored(&window);

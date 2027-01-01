@@ -827,3 +827,17 @@ async fn a_slow_timer_tick_leaves_the_worker_to_other_tasks() {
         "no other task ran while the tick was still working"
     );
 }
+
+#[tokio::test]
+async fn passwordless_background_ticks_do_not_count_as_use() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state.create_account_with_password(None).await.unwrap();
+    let _ = state.deadhand_tick_now();
+    assert_eq!(state.take_device_presence().0, 0);
+    state.account_foreground();
+    let _ = state.deadhand_tick_now();
+    assert_ne!(state.take_device_presence().0, 0);
+    let _ = state.deadhand_tick_now();
+    assert_eq!(state.take_device_presence().0, 0);
+}

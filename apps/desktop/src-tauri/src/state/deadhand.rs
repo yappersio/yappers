@@ -63,6 +63,10 @@ pub(super) struct DesktopDeadhand {
     seq: AtomicU64,
     wiping: AtomicBool,
     wiped_at_start: bool,
+    /// The last focus, resume or switch the timer has not looked at yet; 0 for none.
+    foreground_ms: AtomicU64,
+    /// Use of this account the other accounts have not heard of yet; 0 for none.
+    device_presence_ms: AtomicU64,
     last_presence_ms: AtomicU64,
     /// Wakes the inactivity timer: its settings, the app password or the lock changed.
     wake: tokio::sync::Notify,
@@ -74,6 +78,8 @@ impl DesktopDeadhand {
             seq: AtomicU64::new(0),
             wiping: AtomicBool::new(false),
             wiped_at_start,
+            foreground_ms: AtomicU64::new(0),
+            device_presence_ms: AtomicU64::new(0),
             last_presence_ms: AtomicU64::new(0),
             wake: tokio::sync::Notify::new(),
         }
@@ -392,6 +398,23 @@ impl DesktopState {
         Ok(())
     }
 
+    /// A focus, resume or deliberate account change. Check the password on the store worker.
+    pub(crate) fn account_foreground(&self) {
+        self.deadhand
+            .foreground_ms
+            .store(now_ms(), Ordering::Release);
+        self.deadhand_wake();
+    }
+
+    /// When the person was last seen using this account, once; 0 for no news. The caller tells
+    /// the other accounts, at most once per the returned interval.
+    pub(crate) fn take_device_presence(&self) -> (u64, u64) {
+        (
+            self.deadhand.device_presence_ms.swap(0, Ordering::AcqRel),
+            PRESENCE_INTERVAL_MS,
+        )
+    }
+
     /// The running inactivity timer: locked past the period it answers
     /// [`DeadhandTick::Wipe`]; unlocked it records the presence the timer
     /// counts from every [`PRESENCE_INTERVAL_MS`], or after a backward clock correction. Its file
@@ -404,6 +427,18 @@ impl DesktopState {
         if self.deadhand_wiping() {
             return DeadhandTick::Idle;
         }
+        let foreground = self.deadhand.foreground_ms.swap(0, Ordering::AcqRel);
+        if foreground != 0
+            && self
+                .app
+                .app_password_status()
+                .is_ok_and(|status| !status.password_set())
+        {
+            self.deadhand
+                .device_presence_ms
+                .store(foreground, Ordering::Release);
+            return DeadhandTick::Idle;
+        }
         match self.app_locked() {
             Some(true) if self.app.deadhand_inactivity_due(now_ms) => DeadhandTick::Wipe,
             Some(false)
@@ -413,6 +448,9 @@ impl DesktopState {
                         >= PRESENCE_INTERVAL_MS =>
             {
                 self.record_deadhand_presence(now_ms);
+                self.deadhand
+                    .device_presence_ms
+                    .store(now_ms, Ordering::Release);
                 DeadhandTick::Idle
             }
             _ => DeadhandTick::Idle,
@@ -450,6 +488,13 @@ impl DesktopState {
         }
     }
 
+    /// An unlock, or the lock of an unlocked app: the person is here, for every account.
+    pub(super) fn unlocked_presence(&self) {
+        self.deadhand
+            .device_presence_ms
+            .store(now_ms(), Ordering::Release);
+    }
+
     /// Moves the deadhand status on: triggers changed, the password changed,
     /// or an authenticated unlock renewed activity.
     pub(super) fn deadhand_moved(&self) {
@@ -478,9 +523,13 @@ impl DesktopState {
         let Ok(settings) = self.app.deadhand_settings() else {
             return Some(MAX_DEADHAND_WAIT);
         };
+        let locked = self.app_locked();
+        if locked == Some(false) && settings.inactivity_days().is_none() {
+            return Some(Duration::from_millis(PRESENCE_INTERVAL_MS));
+        }
         next_deadhand_wait(
             now,
-            self.app_locked(),
+            locked,
             settings.inactivity_days().is_some(),
             settings.wipe_due_at_ms(),
             self.deadhand.last_presence_ms.load(Ordering::Acquire),

@@ -38,6 +38,7 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             match event {
                 tauri::WindowEvent::Suspended => {
                     // #173 D5: the app going to the background closes the Locked chats session.
+                    state.mic_test_hidden(true);
                     state.chat_lock_close();
                     crate::chat_lock_commands::emit_current(app);
                     crate::webxdc::close_for_background(app);
@@ -51,6 +52,8 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
                 tauri::WindowEvent::Resumed => {
                     // FT-08: a transfer the system paused when the background window ran out
                     // is due again at once.
+                    state.mic_test_hidden(false);
+                    state.account_foreground();
                     state.app().resume_attachment_transfers();
                 }
                 _ => {}
