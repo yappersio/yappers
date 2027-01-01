@@ -8,6 +8,7 @@
 // a smoothed speed. Automatic downloads (a photo that loads by itself) are kept for their cards but
 // not listed in the menu.
 
+import { chatLockHiddenFor, chatLockStore } from "../chatLock/chatLockStore";
 import { createStore } from "zustand/vanilla";
 
 /** Which file, by the ids its own commands take. */
@@ -138,7 +139,8 @@ export function forgetDownload(key: string): void {
 /** Drops every ended entry of the account. */
 export function clearEndedDownloads(accountId: string): void {
   downloadsStore.setState((state) => ({
-    entries: state.entries.filter((entry) => entry.accountId !== accountId || entry.state === "running"),
+    entries: state.entries.filter((entry) => entry.accountId !== accountId || entry.state === "running" ||
+      chatLockHiddenFor(chatLockStore.getState(), entry.file.kind === "dm" ? `dm:${entry.file.peerAccountId}` : `group:${entry.file.spaceId}`)),
   }));
 }
 

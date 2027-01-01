@@ -5,6 +5,7 @@ import {
   forwardNeedsAttach,
   forwardPayload,
   forwardSections,
+  failedForwards,
   forwardSummary,
   isSourceChat,
   missingFiles,
@@ -24,6 +25,13 @@ const bo: ForwardTarget = { kind: "dm", peerAccountId: "bo", name: "Bo" };
 const family: ForwardTarget = { kind: "channel", spaceId: "g1", channelId: "c", name: "Family", spaceName: "", group: true };
 const general: ForwardTarget = { kind: "channel", spaceId: "s1", channelId: "general", name: "general", spaceName: "Makers", group: false };
 const random: ForwardTarget = { kind: "channel", spaceId: "s1", channelId: "random", name: "random", spaceName: "Makers", group: false };
+
+describe("retry selection", () => {
+  it("keeps only failed destinations and their reasons", () => {
+    const failed = { target: bo, ok: false as const, errorCode: "slow_mode" };
+    expect(failedForwards([{ target: ana, ok: true }, failed])).toEqual([failed]);
+  });
+});
 
 describe("what a message forwards", () => {
   it("forwards text, files with their caption, and a sticker alone", () => {

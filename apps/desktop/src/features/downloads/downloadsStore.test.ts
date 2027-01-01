@@ -7,6 +7,7 @@ import {
   REMEMBERED_DOWNLOADS, settleDownload, startDownload, type DownloadFile,
 } from "./downloadsStore";
 import { downloadRunningLine, downloadSourceLine, downloadStatusLine } from "./downloadText";
+import { downloadVisible } from "./downloadsWindowStore";
 import { trackDownload } from "./trackDownload";
 
 const ACCOUNT = "a".repeat(64);
@@ -24,6 +25,21 @@ const units = enCatalog.common.units;
 const text = enCatalog.downloads;
 
 beforeEach(() => downloadsStore.setState({ entries: [] }));
+
+it("hides locked downloads until the session opens without stopping them", () => {
+  const direct = dm();
+  start(direct);
+  start(space);
+  const status: import("../../bridge/chatLockBridge").ChatLockStatus = {
+    canLock: true, deviceAuth: false, appPassword: true, entryVisible: true,
+    entryUnread: 2, codeSet: false, locked: [`dm:${"b".repeat(64)}`, `group:${space.spaceId}`], sessionOpen: false, seq: 1,
+  };
+  for (const file of [direct, space]) {
+    expect(downloadVisible(entry(file), { status })).toBe(false);
+    expect(entry(file).state).toBe("running");
+    expect(downloadVisible(entry(file), { status: { ...status, sessionOpen: true } })).toBe(true);
+  }
+});
 
 describe("downloads store (test 0.0.1 #10-#12)", () => {
   it("starts a file once while it runs, and lists an automatic one a reader then asks for", () => {

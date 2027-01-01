@@ -72,6 +72,7 @@ export const groupsMessages = {
   revoke: "Revoke link",
   revokeAsk: "Revoke this link?",
   approvals: "Join requests",
+  passInvite: (name: string): string => `Approved, but you can’t message ${name}. Copy the link and pass it on.`,
   approve: "Approve",
   deny: "Decline",
   settings: "Group settings",

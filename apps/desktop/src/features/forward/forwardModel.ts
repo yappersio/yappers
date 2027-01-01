@@ -155,6 +155,10 @@ export function isSourceChat(target: ForwardTarget, source: { kind: "dm"; peerAc
 /** How one chat's forward went. */
 export type ForwardOutcome = { target: ForwardTarget; ok: true } | { target: ForwardTarget; ok: false; errorCode: string };
 
+export function failedForwards(outcomes: readonly ForwardOutcome[]) {
+  return outcomes.filter((outcome): outcome is Extract<ForwardOutcome, { ok: false }> => !outcome.ok);
+}
+
 /** The toast a run ends with: everything sent, some failed, or nothing sent. */
 export function forwardSummary(outcomes: readonly ForwardOutcome[]): { tone: "positive" | "danger"; kind: "sent" | "partly" | "failed"; sent: number; failed: number } {
   const failed = outcomes.filter((outcome) => !outcome.ok).length;

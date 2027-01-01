@@ -23,7 +23,7 @@ import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { inviteCandidates, personNameOf, searchCandidates } from "../scopedSpaces/inviteCandidates";
 import { JoinLinkCodeField, joinLinkShareText } from "../scopedSpaces/JoinLinkCodeField";
-import { sendGroupInvite, sendGroupInviteText, type GroupInviteOutcome } from "./groupInvites";
+import { sendGroupInvite, deliverApprovedInvite, type GroupInviteOutcome } from "./groupInvites";
 import { useGroupsCopy } from "./groupsCopy";
 import { useGroupLabel } from "./groupMembers";
 
@@ -31,6 +31,10 @@ import { useGroupLabel } from "./groupMembers";
 const SEARCH_FROM = 8;
 /** A friend's progress in the picker: being sent, sent, held for approval, or failed. */
 type InviteProgress = "sending" | GroupInviteOutcome | "failed";
+
+async function copyGroupLink(text: string) {
+  await navigator.clipboard.writeText(text);
+}
 
 /**
  * "Add members" (test 0.0.1 #74): the friends who are not in the group, ticked one or many, and one
@@ -152,7 +156,7 @@ export function GroupLinkDialog({ info, admin, isCurrent, onClose }: {
       const text = await joinLinkShareText(info.groupId, link.linkOperationId,
         async () => (await groupLinkText(info.groupId, link.linkOperationId)).linkText);
       if (text === null) throw new Error("no link");
-      await navigator.clipboard.writeText(text);
+      await copyGroupLink(text);
       toast.show({ tone: "positive", title: copy.copied });
     } catch { if (isCurrent()) setError(copy.failed); }
   }
@@ -219,6 +223,8 @@ export function GroupRequestsDialog({ info, requests, contacts, isCurrent, onDon
 }) {
   const copy = useGroupsCopy();
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
+  const [links, setLinks] = useState<Record<string, { account: string; text: string }>>({});
+
   async function decide(request: GroupApproval, approve: boolean) {
     setBusy(true); setError(null);
     try {
@@ -230,7 +236,10 @@ export function GroupRequestsDialog({ info, requests, contacts, isCurrent, onDon
         const result = await approveGroupRequest(info.groupId, request.operationId,
           request.kind === "invite" ? "invite" : "link");
         if (request.kind === "invite" && request.target !== null && result.linkText !== null) {
-          await sendGroupInviteText(request.target, result.linkText);
+          const link = await deliverApprovedInvite(request.target, result.linkText);
+          if (isCurrent() && link !== null) {
+            setLinks(previous => ({ ...previous, [request.operationId]: link }));
+          }
         }
       }
       if (isCurrent()) onDone();
@@ -239,7 +248,13 @@ export function GroupRequestsDialog({ info, requests, contacts, isCurrent, onDon
   }
   return <HubDialog open onClose={onClose} title={copy.approvals} closeLabel={copy.close} size="md"
     dismissLocked={busy} feedback={error ? <p role="alert">{error}</p> : null}>
-    <ul className="group-request-list">{requests.map(request => {
+    {Object.entries(links).map(([id, link]) => <div key={id}>
+      <p>{copy.passInvite(personNameOf(contacts, link.account))}</p>
+      <HubButton size="sm" variant="ghost" onClick={() => void copyGroupLink(link.text)
+        .then(() => toast.show({ tone: "positive", title: copy.copied }))
+        .catch(() => setError(copy.failed))}>{copy.copy}</HubButton>
+    </div>)}
+    <ul className="group-request-list">{requests.filter(request => !links[request.operationId]).map(request => {
       const who = request.target ?? request.issuer;
       return <li key={`${request.kind}:${request.operationId}`}>
         <HubAvatar seed={who} name={personNameOf(contacts, who)} size="md" standalone={false} />

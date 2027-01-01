@@ -72,6 +72,7 @@ export const groupsMessages = {
   revoke: "Révoquer le lien",
   revokeAsk: "Révoquer ce lien ?",
   approvals: "Demandes d'adhésion",
+  passInvite: (name: string): string => `Invitation approuvée. Tu ne peux pas écrire à ${name}. Copie et transmets le lien.`,
   approve: "Approuver",
   deny: "Refuser",
   settings: "Réglages du groupe",

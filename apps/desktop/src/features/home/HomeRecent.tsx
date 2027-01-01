@@ -29,7 +29,9 @@ import { memberNamesFromLists, selectMemberLists } from "../people/personName";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "../scopedSpaces/scopedSpaceQueryStore";
 import { visibleAttachmentName } from "../../shared/files/attachmentSafety";
 import { downloadsStore, type DownloadEntry } from "../downloads/downloadsStore";
+import { useChatLockState } from "../chatLock/chatLockStore";
 import { downloadSourceLine } from "../downloads/downloadText";
+import { downloadVisible } from "../downloads/downloadsWindowStore";
 import { HomeDownloadIcon, HomeDownloadPreview } from "./HomeDownloadPreview";
 import { HomePanel } from "./HomePanel";
 
@@ -78,8 +80,9 @@ export function HomeRecent({ accountId }: { accountId: string }) {
     const account = state.loadState.kind === "ready" ? state.loadState.snapshot.account : null;
     return account?.state === "ready" && account.accountId === accountId ? account.contacts : noContacts;
   });
+  const locks = useChatLockState();
   const downloads = useStore(downloadsStore, useShallow((state) =>
-    state.entries.filter((entry) => entry.accountId === accountId)));
+    state.entries.filter((entry) => entry.accountId === accountId && downloadVisible(entry, locks))));
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);

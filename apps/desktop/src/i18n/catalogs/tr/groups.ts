@@ -74,6 +74,7 @@ export const groupsMessages: MessageCatalog["groups"] = {
   revoke: "Bağlantıyı iptal et",
   revokeAsk: "Bağlantı iptal edilsin mi?",
   approvals: "Katılım istekleri",
+  passInvite: (name: string): string => `Davet onaylandı ama ${name} adlı kişiye mesaj gönderemiyorsun. Bağlantıyı kopyalayıp ilet.`,
   approve: "Onayla",
   deny: "Reddet",
   settings: "Grup ayarları",

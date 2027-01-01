@@ -12,6 +12,16 @@ import {
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { sentInvitesBinding } from "../scopedSpaces/sentInvites";
 
+/** Sends an approved invite; the link comes back when this admin cannot message that person. */
+export async function deliverApprovedInvite(account: string, text: string, send = sendGroupInviteText) {
+  try {
+    await send(account, text);
+    return null;
+  } catch {
+    return { account, text };
+  }
+}
+
 /** What became of one friend's invite: sent as a DM, or held until an admin approves it. */
 export type GroupInviteOutcome = "sent" | "pending";
 

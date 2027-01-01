@@ -68,7 +68,7 @@ export function DownloadsWindow({ accountId, trigger = null }: {
         }} />
       </HubDialog>
       {/* Stays mounted once closed, so its window plays its exit. */}
-      {viewing !== null && (
+      {viewing !== null && entries.some(entry => entry.key === viewing.entry.key) && (
         <DownloadViewer key={viewing.entry.key} entry={viewing.entry} open={viewing.open}
           onClose={() => setViewing({ ...viewing, open: false })} focusFallback={opener} />
       )}

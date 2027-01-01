@@ -15,6 +15,11 @@ export interface BotRoomChoice {
   kind: "space" | "group";
 }
 
+/** Whether the bot `account` has still neither arrived nor let its pairing run out. */
+export function pairingPending(account: string, current: { pairing: string[]; bots: { account: string }[] }) {
+  return current.pairing.includes(account) && !current.bots.some(bot => bot.account === account);
+}
+
 /** Rooms the account may invite a bot to: Spaces it administers and groups it may add members to. */
 export function botAddableRooms(
   spaces: ScopedSpaceListResponse,

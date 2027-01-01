@@ -2,7 +2,7 @@
 // compares four words; adding a bot to a room makes the same targeted invite
 // a person would get and sends the owner's join command.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus, Radio, Unlink } from "lucide-react";
 
 import { botOwnerBots, botOwnerConfirm, botOwnerControl, botOwnerEnterCode, botOwnerUnpair, type BotOwnerBots } from "../../bridge/botOwnerBridge";
@@ -18,7 +18,7 @@ import { LocalBotsSection } from "./LocalBotsSection";
 import { SettingsGroup, SettingsLoading, SettingsPage, SettingsRow } from "../settings/SettingsPage";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { botAddableRooms, botRoomInvite, botUnpairRequest, type BotRoomChoice } from "./botsModel";
+import { botAddableRooms, botRoomInvite, botUnpairRequest, pairingPending, type BotRoomChoice } from "./botsModel";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
@@ -42,7 +42,39 @@ export function MyBotsSection() {
   const [code, setCode] = useState("");
   const [pairing, setPairing] = useState(false);
   const [words, setWords] = useState<string[] | null>(null);
-  const [waiting, setWaiting] = useState(false);
+  const [waiting, setWaiting] = useState<string | null>(null);
+  const reading = useRef<Promise<BotOwnerBots> | null>(null);
+
+  function readBots() {
+    reading.current ??= botOwnerBots().finally(() => { reading.current = null; });
+    return reading.current;
+  }
+
+  useEffect(() => {
+    if (waiting === null) return;
+    const account = waiting;
+    let closed = false;
+    async function refresh() {
+      try {
+        const next = await readBots();
+        if (closed) return;
+        setOwned(next);
+        if (!pairingPending(account, next)) {
+          setWaiting(null);
+          setWords(null);
+          return;
+        }
+      } catch {
+        // Retry transient read failures while the section is open.
+      }
+      if (!closed) timer = window.setTimeout(refresh, 3000);
+    }
+    let timer = window.setTimeout(refresh, 3000);
+    return () => {
+      closed = true;
+      window.clearTimeout(timer);
+    };
+  }, [waiting]);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<RoomDialog>(null);
   const [room, setRoom] = useState<string | null>(null);
@@ -53,7 +85,7 @@ export function MyBotsSection() {
   async function load() {
     try {
       const [bots, spaces, groups] = await Promise.all([
-        botOwnerBots(),
+        readBots(),
         scopedListSpaces(),
         listGroups(),
       ]);
@@ -90,7 +122,7 @@ export function MyBotsSection() {
     if (code.trim().length === 0) return;
     setPairing(true);
     setWords(null);
-    setWaiting(false);
+    setWaiting(null);
     try {
       const result = await botOwnerEnterCode(code.trim());
       setWords(result.words);
@@ -99,7 +131,7 @@ export function MyBotsSection() {
         setCode("");
         await load();
       } else {
-        setWaiting(true);
+        setWaiting(result.bot);
       }
     } catch {
       toast.show({ tone: "danger", title: text.error });

@@ -72,6 +72,7 @@ export const groupsMessages = {
   revoke: "Link widerrufen",
   revokeAsk: "Diesen Link widerrufen?",
   approvals: "Beitrittsanfragen",
+  passInvite: (name: string): string => `Einladung genehmigt. Du kannst ${name} keine Nachricht senden. Kopiere den Link und gib ihn weiter.`,
   approve: "Genehmigen",
   deny: "Ablehnen",
   settings: "Gruppeneinstellungen",

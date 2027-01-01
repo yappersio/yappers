@@ -2,7 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { GroupInfo } from "../../bridge/groupsBridge";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
-import { botAddableRooms, botAddSucceeded, botRoomInvite, botUnpairRequest } from "./botsModel";
+import { pairingPending, botAddableRooms, botAddSucceeded, botRoomInvite, botUnpairRequest } from "./botsModel";
+
+it("stops waiting when the bot arrives or the pairing expires", () => {
+  expect(pairingPending("a", { pairing: ["a"], bots: [] })).toBe(true);
+  expect(pairingPending("a", { pairing: ["a"], bots: [{ account: "a" }] })).toBe(false);
+  expect(pairingPending("a", { pairing: [], bots: [] })).toBe(false);
+});
 
 const SPACE = "1".repeat(64);
 const GROUP = "2".repeat(64);

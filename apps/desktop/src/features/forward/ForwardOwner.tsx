@@ -5,6 +5,7 @@
 // The chat the message comes from is not offered; nor is a locked chat while its session is shut.
 
 import { Hash, Users } from "lucide-react";
+import { presentCommandError } from "../../i18n/commandErrors";
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
 
@@ -27,6 +28,7 @@ import {
   FORWARD_TARGET_LIMIT,
   forwardNeedsAttach,
   forwardSections,
+  failedForwards,
   forwardSummary,
   isSourceChat,
   searchTargets,
@@ -119,7 +121,7 @@ export function ForwardOwner() {
 }
 
 function ForwardDialog({ request, open, onClose }: { request: ForwardRequest; open: boolean; onClose(): void }) {
-  const { messages } = useI18n();
+  const { messages, locale } = useI18n();
   const copy = messages.forward;
   const contacts = useCanonicalStore(selectContacts);
   const { groups } = useGroups(request.accountId);
@@ -127,6 +129,7 @@ function ForwardDialog({ request, open, onClose }: { request: ForwardRequest; op
   const [query, setQuery] = useState("");
   const [chosen, setChosen] = useState<ForwardTarget[]>([]);
   const [limited, setLimited] = useState(false);
+  const [failures, setFailures] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
   const groupIds = useMemo(() => new Set(groups.map((group) => group.groupId)), [groups]);
   const spaces = useSpaceTargets(open, groupIds, forwardNeedsAttach(request.payload));
@@ -166,8 +169,16 @@ function ForwardDialog({ request, open, onClose }: { request: ForwardRequest; op
       dedupeKey: "forward-result",
     });
     setSending(false);
-    if (summary.kind === "failed") {
-      // Nothing went: keep the picker with its choice so the reader can try again.
+    if (summary.failed > 0) {
+      const failed = failedForwards(outcomes);
+      setChosen(failed.map(({ target }) => target));
+      setLimited(false);
+      setQuery("");
+      setFailures(failed.map(({ target, errorCode }) => {
+        const reason = presentCommandError(locale, errorCode);
+        const name = target.kind === "channel" && !target.group ? copy.channel(target.name, target.spaceName) : target.name;
+        return reason.detailCode === null ? name + " · " + reason.message : name;
+      }));
       return;
     }
     onClose();
@@ -245,6 +256,7 @@ function ForwardDialog({ request, open, onClose }: { request: ForwardRequest; op
             ))}
           </div>
         )}
+        {failures.length > 0 && <p role="alert">{copy.failed} {failures.join(", ")}</p>}
         <p role="status" data-scope="forward-picker" data-part="note" data-tone={limited ? "warning" : "neutral"} data-type="caption"
           className="hub-has-scope hub-scope-forward-picker hub-has-part hub-part-note">
           {note}
