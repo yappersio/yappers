@@ -222,6 +222,7 @@
     font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); }
   .group-link-list { display: grid; gap: var(--hub-space-2); }
   .group-link-list > h3 { margin: 0; color: var(--hub-text-tertiary); }
+  .group-pass-invite { display:grid; justify-items:start; gap:var(--hub-space-3); }
   .group-link-list ul, .group-request-list { display: grid; gap: var(--hub-space-1); margin: 0; padding: 0; list-style: none; }
   .group-link-list li, .group-request-list > li { display: flex; align-items: center; gap: var(--hub-space-2);
     min-block-size: var(--hub-layout-row-h); }

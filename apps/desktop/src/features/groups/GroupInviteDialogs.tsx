@@ -248,9 +248,9 @@ export function GroupRequestsDialog({ info, requests, contacts, isCurrent, onDon
   }
   return <HubDialog open onClose={onClose} title={copy.approvals} closeLabel={copy.close} size="md"
     dismissLocked={busy} feedback={error ? <p role="alert">{error}</p> : null}>
-    {Object.entries(links).map(([id, link]) => <div key={id}>
+    {Object.entries(links).map(([id, link]) => <div key={id} className="group-pass-invite">
       <p>{copy.passInvite(personNameOf(contacts, link.account))}</p>
-      <HubButton size="sm" variant="ghost" onClick={() => void copyGroupLink(link.text)
+      <HubButton size="sm" variant="secondary" icon={<Copy size={16} aria-hidden="true" />} onClick={() => void copyGroupLink(link.text)
         .then(() => toast.show({ tone: "positive", title: copy.copied }))
         .catch(() => setError(copy.failed))}>{copy.copy}</HubButton>
     </div>)}
