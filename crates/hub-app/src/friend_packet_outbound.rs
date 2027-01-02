@@ -488,6 +488,21 @@ impl FriendPacketOutboundError {
             )
         )
     }
+
+    /// Whether the peer is no friend now: no packet goes to them until they are one again.
+    #[must_use]
+    pub fn is_contact_not_accepted(&self) -> bool {
+        matches!(
+            self,
+            Self::Authoring(error) if matches!(
+                error.as_ref(),
+                FriendPacketAuthoringError::ContactNotAccepted
+                    | FriendPacketAuthoringError::Outbox(
+                        hub_store::OutboxStoreError::ContactNotAccepted
+                    )
+            )
+        )
+    }
 }
 
 impl From<FriendPacketAuthoringError> for FriendPacketOutboundError {

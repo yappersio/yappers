@@ -132,6 +132,15 @@ impl OutgoingPass {
     }
 }
 
+/// What became of one owed packet.
+enum OwedPacketOutcome {
+    Queued,
+    /// The friend's route is full, or the store was not ready: tried again after a rest.
+    Waits,
+    /// The peer is no friend now: nothing is tried again until something else wakes the worker.
+    NoFriend,
+}
+
 /// Why an update was not authored.
 pub(super) enum AuthorError {
     /// Past this device's pace, or the friend's route is full, until this time.
@@ -477,7 +486,7 @@ impl DesktopState {
     }
 
     /// Queues the friend packets authored updates still owe, each friend's in order. Returns
-    /// whether one was queued and whether any is still owed.
+    /// whether one was queued and whether any is to be tried again.
     async fn yapp_send_owed_packets(
         &self,
         account: AccountId,
@@ -499,13 +508,13 @@ impl DesktopState {
                 .yapp_queue_owed_packet(&device, &binding, &packet)
                 .await;
             let after = match queued {
-                Ok(true) => {
+                Ok(OwedPacketOutcome::Queued) => {
                     sent = true;
                     packet.next()
                 }
                 // The friend's later packets wait behind this one.
-                Ok(false) => {
-                    left = true;
+                Ok(outcome) => {
+                    left |= matches!(outcome, OwedPacketOutcome::Waits);
                     packet.next_peer()
                 }
                 Err(error) => break Err(error),
@@ -520,14 +529,14 @@ impl DesktopState {
         result
     }
 
-    /// Queues one owed packet; false when it has to wait (the friend's route is full, or the
-    /// friend cannot be written to now). An error ends the walk: nothing can be queued now.
+    /// Queues one owed packet, or says why not. An error ends the walk: nothing can be queued
+    /// now.
     async fn yapp_queue_owed_packet(
         &self,
         device: &hub_app::UnlockedLocalDevice,
         binding: &super::device_unlock::DeviceUnlockBinding,
         packet: &hub_store::WebxdcOwedPacket,
-    ) -> Result<bool, DesktopStateError> {
+    ) -> Result<OwedPacketOutcome, DesktopStateError> {
         // As every DM send: the account view is made current with `operations` free, and the
         // enqueue reads the stored one (`send_packet_owing_poll`).
         let deadline = std::time::Instant::now() + hub_app::ACCOUNT_VIEW_WAIT;
@@ -548,23 +557,26 @@ impl DesktopState {
                     .app_update_has_room(packet.account, packet.peer)
                     .unwrap_or(false)
                 {
-                    return Ok(false);
+                    return Ok(OwedPacketOutcome::Waits);
                 }
                 // Queued before by another pass counts as out.
                 hub_app::with_stored_account_view(|| {
                     hub_app::enqueue_owed_app_update(&self.app, device.signing_device(), packet)
                 })
-                .map(|_| true)
+                .map(|_| OwedPacketOutcome::Queued)
             });
             match queued {
-                Ok(queued) => return Ok(queued),
+                Ok(outcome) => return Ok(outcome),
+                Err(error) if error.is_contact_not_accepted() => {
+                    return Ok(OwedPacketOutcome::NoFriend);
+                }
                 Err(error)
                     if view_current
                         && error.is_account_view_unavailable()
                         && std::time::Instant::now() < deadline => {}
                 Err(error) => {
                     tracing::warn!(?error, "an owed Yapp packet could not be queued yet");
-                    return Ok(false);
+                    return Ok(OwedPacketOutcome::Waits);
                 }
             }
         }
