@@ -796,6 +796,8 @@ async fn a_first_open_after_an_upgrade_starts_from_the_epochs_carried_state() {
     share_room(&bob, &owner, room_id, channel_id);
     share_room(&owner, &bob, room_id, channel_id);
     share_room(&owner, &carol, room_id, channel_id);
+    // Bob's update is here before the carried state, and waits for it.
+    import_scope(&bob, &carol, room_id, lane(&bob, room_id, channel_id));
 
     let carol_app = carried_app(&carol, room_id, channel_id, &carried).await;
     let bob_app = room_app(&bob, room_id, channel_id);

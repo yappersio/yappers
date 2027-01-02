@@ -896,10 +896,18 @@ mod tests {
                 .map(|n| format!(r#"{{"n":{n}}}"#))
                 .collect::<Vec<_>>()
         };
+        // One of the burst is spent and nothing refills for an hour, however slow this machine is.
+        state.yapp_outgoing.pass.lock().await.insert(
+            record.instance,
+            AuthorPace {
+                used: 1,
+                since: Instant::now() + Duration::from_secs(60 * 60),
+            },
+        );
         let pass = state.yapp_outgoing_pass().await;
         assert!(pass.moved && !pass.failed);
         assert!(pass.paced.is_some(), "the rest waits for the pace");
-        assert_eq!(payloads(state, &record).await, expected(AUTHOR_BURST));
+        assert_eq!(payloads(state, &record).await, expected(AUTHOR_BURST - 1));
         // The pace has passed.
         state.yapp_outgoing.pass.lock().await.clear();
         let pass = state.yapp_outgoing_pass().await;
