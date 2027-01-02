@@ -765,6 +765,27 @@ pub(crate) const WEBXDC_ACTIVITY_AT: TableDefinition<&[u8], &[u8]> =
 /// [`crate::WEBXDC_STALE_AFTER_MS`]; it goes with the instance (`webxdc_state.rs`).
 pub(crate) const WEBXDC_OPENED_AT: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("webxdc_opened_at");
+/// account -> how many times its instances changed by one added or deleted, so a map of them built
+/// in this process knows when it is out of date (`webxdc_state.rs`).
+pub(crate) const WEBXDC_INSTANCES_REVISION: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_instances_revision");
+/// The friend packets authored DM updates still owe (`webxdc_state/outgoing.rs`): account ||
+/// peer || instance || author sequence; the key of the account alone marks that the updates
+/// stored before packets were owed have been looked through.
+pub(crate) const WEBXDC_OWED_PACKETS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_owed_packets");
+/// What a Yapp's page was told is accepted and is not authored yet: account || instance ||
+/// sequence (`webxdc_state/outgoing.rs`).
+pub(crate) const WEBXDC_ACCEPTED_UPDATES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_accepted_updates");
+/// Setup values of a Yapp being published, until its instance is known: account || setup id
+/// (`webxdc_state/outgoing.rs`).
+pub(crate) const WEBXDC_OWED_SETUPS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_owed_setups");
+/// Webview storage rows this build could not read, set aside when their Yapp was opened:
+/// account || instance hex || time ms (`webxdc_storage.rs`).
+pub(crate) const WEBXDC_STORAGE_ASIDE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("webxdc_storage_aside");
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
 /// The meta key of the forward marker, `schema_init::MIN_READER_SCHEMA_VERSION`.

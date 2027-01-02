@@ -126,19 +126,6 @@ impl<'app> WebxdcUseCases<'app> {
             .instance(account, instance)?)
     }
 
-    /// ADR 0069: marks `instance` as sent by this exact device, the one device that hosts it.
-    pub fn mark_hosted(
-        &self,
-        account: AccountId,
-        instance: &WebxdcInstanceId,
-    ) -> Result<(), WebxdcError> {
-        Ok(self
-            .app
-            .store()
-            .webxdc_state()
-            .mark_hosted(account, instance)?)
-    }
-
     /// ADR 0069: whether this exact device sent `instance` and so hosts it.
     pub fn is_hosted(
         &self,
@@ -268,8 +255,9 @@ impl<'app> WebxdcUseCases<'app> {
             .mark_seen(account, instance, serial)?)
     }
 
-    /// Author one state update: allocate the author sequence, store the update
-    /// and its DM history row, and return the friend-packet draft. The payload
+    /// Author one state update: allocate the author sequence, store the update, its DM history
+    /// row and the friend packet it owes ([`crate::enqueue_owed_app_update`]), and return that
+    /// packet's draft. The payload
     /// must be JSON text; `summary` is the standard clipped description. A
     /// `checkpoint` releases every earlier update of this device in the instance
     /// and is never refused for its share
@@ -284,6 +272,52 @@ impl<'app> WebxdcUseCases<'app> {
         payload: &str,
         summary: &str,
         checkpoint: bool,
+    ) -> Result<WebxdcUpdateDraft, WebxdcError> {
+        self.author(
+            account,
+            instance,
+            author_device,
+            key,
+            payload,
+            summary,
+            checkpoint,
+            None,
+        )
+    }
+
+    /// [`Self::author_update`] for `waiting`, an update the page was told is accepted: the same
+    /// write removes it from the waiting ones.
+    pub fn author_accepted_update(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        author_device: hub_core::ids::DeviceId,
+        key: &WebxdcStorageKey,
+        waiting: &hub_store::WebxdcWaitingUpdate,
+    ) -> Result<WebxdcUpdateDraft, WebxdcError> {
+        self.author(
+            account,
+            instance,
+            author_device,
+            key,
+            &waiting.update.payload,
+            &waiting.update.summary,
+            waiting.update.checkpoint,
+            Some(waiting.seq),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn author(
+        &self,
+        account: AccountId,
+        instance: &WebxdcInstanceId,
+        author_device: hub_core::ids::DeviceId,
+        key: &WebxdcStorageKey,
+        payload: &str,
+        summary: &str,
+        checkpoint: bool,
+        accepted: Option<u64>,
     ) -> Result<WebxdcUpdateDraft, WebxdcError> {
         let payload_bytes = payload.as_bytes();
         if payload_bytes.len() > WEBXDC_MAX_UPDATE_BYTES
@@ -312,6 +346,7 @@ impl<'app> WebxdcUseCases<'app> {
             seen,
             checkpoint,
             hub_core::time::unix_now_ms().map_err(|_| WebxdcError::InvalidUpdate)?,
+            accepted,
         )? {
             WebxdcAuthorOutcome::Authored { update, body } => {
                 self.notify(account, instance);

@@ -403,7 +403,7 @@ impl ScopedRoomUseCases {
         summary: &str,
         now_ms: u64,
     ) -> Result<u64, ScopedRoomError> {
-        self.author_channel_app_update(device, record, payload, summary, now_ms, false)
+        self.author_channel_app_update(device, record, payload, summary, now_ms, false, None)
     }
 
     /// As [`Self::send_channel_app_update`], for a checkpoint
@@ -419,9 +419,46 @@ impl ScopedRoomUseCases {
         summary: &str,
         now_ms: u64,
     ) -> Result<u64, ScopedRoomError> {
-        self.author_channel_app_update(device, record, payload, summary, now_ms, true)
+        self.author_channel_app_update(device, record, payload, summary, now_ms, true, None)
     }
 
+    /// Authors `waiting`, an update the page of `record` was told is accepted, and removes it
+    /// from the waiting ones. An earlier try that published it before a crash or an error is
+    /// found by the lane sequence it noted, and nothing is signed again.
+    pub fn send_accepted_channel_app_update(
+        &self,
+        device: &DeviceKeyBundle,
+        record: &WebxdcInstance,
+        waiting: &hub_store::WebxdcWaitingUpdate,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        let webxdc = self.app.store().webxdc_state();
+        if let Some(sequence) = waiting.lane_sequence {
+            self.sync_channel_app(device, record)?;
+            if webxdc.own_lane_update_landed(
+                record.account,
+                &record.instance,
+                device.device_id(),
+                sequence,
+            )? {
+                webxdc.remove_accepted_update(record.account, &record.instance, waiting.seq)?;
+                return Ok(());
+            }
+        }
+        self.author_channel_app_update(
+            device,
+            record,
+            &waiting.update.payload,
+            &waiting.update.summary,
+            now_ms,
+            waiting.update.checkpoint,
+            Some(waiting.seq),
+        )?;
+        webxdc.remove_accepted_update(record.account, &record.instance, waiting.seq)?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn author_channel_app_update(
         &self,
         device: &DeviceKeyBundle,
@@ -430,6 +467,7 @@ impl ScopedRoomUseCases {
         summary: &str,
         now_ms: u64,
         checkpoint: bool,
+        accepted: Option<u64>,
     ) -> Result<u64, ScopedRoomError> {
         let (room_id, channel_id, create_operation_id) =
             lane_of(record).ok_or(ScopedRoomError::AppInstanceNotFound)?;
@@ -469,8 +507,12 @@ impl ScopedRoomUseCases {
         seen.truncate(WEBXDC_MAX_SEEN);
         // The device's own cursor survives a rebuilt row (review 5.8), so the sequence below
         // never repeats one this device signed.
-        let serial =
-            webxdc.take_lane_sequence(record.account, &record.instance, device.device_id())?;
+        let serial = webxdc.take_lane_sequence(
+            record.account,
+            &record.instance,
+            device.device_id(),
+            accepted,
+        )?;
         let body = DirectMessageAppUpdate::encode(
             record.instance,
             serial,

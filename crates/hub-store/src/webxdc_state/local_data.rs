@@ -17,7 +17,9 @@
 //!
 //! The automatic cleanup never removes the webview storage: a Yapp's own `localStorage` goes only
 //! when the person deletes it or its message is gone. It clears just the rebuildable state of a
-//! channel app this device does not host.
+//! channel app this device does not host. A rebuilt update gets a new local serial, and a Yapp's
+//! webview storage may hold a snapshot with the last serial it applied: an instance with webview
+//! storage keeps its state, so an update the snapshot holds never comes back as a new one.
 
 use hub_core::{ids::AccountId, webxdc::WebxdcInstanceId};
 use redb::{ReadableDatabase, ReadableTable};
@@ -38,7 +40,7 @@ pub const WEBXDC_STALE_AFTER_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 pub struct WebxdcLocalBytes {
     /// Its sealed update rows: the shared state as this device holds it.
     pub state: u64,
-    /// Its sealed `localStorage` row: the webview storage.
+    /// Its sealed `localStorage` row, the webview storage, with the rows set aside as unreadable.
     pub web_storage: u64,
 }
 
@@ -156,13 +158,21 @@ fn clear_in_write(
     web_storage: bool,
 ) -> Result<WebxdcLocalClear, WebxdcStateError> {
     let mut cleared = WebxdcLocalClear::default();
-    if web_storage
-        && let Some(row) = write
+    if web_storage {
+        if let Some(row) = write
             .open_table(schema::WEBXDC_STORAGE)?
             .remove(storage_key(account, &record.instance).as_slice())?
-    {
-        cleared.freed_bytes = row.value().len() as u64;
-        cleared.web_storage = true;
+        {
+            cleared.freed_bytes = row.value().len() as u64;
+            cleared.web_storage = true;
+        }
+        let aside = crate::webxdc_storage::forget_aside_in_write(
+            write,
+            account,
+            &data_encoding::HEXLOWER.encode(&record.instance),
+        )?;
+        cleared.freed_bytes = cleared.freed_bytes.saturating_add(aside);
+        cleared.web_storage |= aside > 0;
     }
     if state_comes_back(record, hosted) {
         let state = sum_prefix(
@@ -238,7 +248,11 @@ impl WebxdcStateRepository<'_> {
         let web_storage = read
             .open_table(schema::WEBXDC_STORAGE)?
             .get(storage_key(account, &record.instance).as_slice())?
-            .map_or(0, |value| value.value().len() as u64);
+            .map_or(0, |value| value.value().len() as u64)
+            .saturating_add(sum_prefix(
+                &read.open_table(schema::WEBXDC_STORAGE_ASIDE)?,
+                &storage_key(account, &record.instance),
+            )?);
         Ok(WebxdcLocalBytes { state, web_storage })
     }
 
@@ -317,9 +331,11 @@ impl WebxdcStateRepository<'_> {
 
     /// The automatic cleanup's stale part for `instances` (one page): each one not opened here
     /// for longer than [`WEBXDC_STALE_AFTER_MS`] at `now_ms` -- or, never opened, created that
-    /// long ago -- loses its rebuildable channel state, unless this device hosts it. Its instance
-    /// row and webview storage always stay. One read picks them; one write clears them, and none when nothing
-    /// is due.
+    /// long ago -- loses its rebuildable channel state, unless this device hosts it, the instance
+    /// has webview storage (which may name the serials of the state it was built from) or it
+    /// started from a carried state, which is not in the channel's log. Its instance row and
+    /// webview storage always stay. One read picks them; one write clears them, and none when
+    /// nothing is due.
     pub fn clear_stale(
         &self,
         account: AccountId,
@@ -334,6 +350,7 @@ impl WebxdcStateRepository<'_> {
             let opened = read.open_table(schema::WEBXDC_OPENED_AT)?;
             let hosted = read.open_table(schema::WEBXDC_HOSTED_INSTANCES)?;
             let updates = read.open_table(schema::WEBXDC_UPDATES)?;
+            let storage = read.open_table(schema::WEBXDC_STORAGE)?;
             for instance in instances {
                 let key = instance_key(account, instance);
                 let Some(value) = rows.get(key.as_slice())? else {
@@ -354,6 +371,10 @@ impl WebxdcStateRepository<'_> {
                     continue;
                 }
                 if state_comes_back(&record, false)
+                    && record.mode.carry.is_none()
+                    && storage
+                        .get(storage_key(account, instance).as_slice())?
+                        .is_none()
                     && sum_prefix(&updates, &update_prefix(account, instance))? > 0
                 {
                     due.push(record);
@@ -581,9 +602,9 @@ mod tests {
         );
     }
 
-    /// The 30-day sweep clears only the rebuildable state of stale channel apps, never a recent
-    /// one, a hosted one or any webview storage, and a never-opened instance counts from its
-    /// creation.
+    /// The 30-day sweep clears only the rebuildable state of stale channel apps without webview
+    /// storage, never a recent one, a hosted one or any webview storage, and a never-opened
+    /// instance counts from its creation.
     #[test]
     fn the_stale_sweep_clears_only_stale_recoverable_data() {
         let temp = tempfile::tempdir().unwrap();
@@ -595,8 +616,10 @@ mod tests {
         let hosted = channel(4, 5);
         let fresh_never_opened = channel(5, NOW - DAY);
         let old_never_opened = dm(6, 5);
+        let with_snapshot = channel(7, 5);
         for row in [
             &stale_channel,
+            &with_snapshot,
             &stale_dm,
             &recent,
             &hosted,
@@ -606,15 +629,18 @@ mod tests {
             held(&store, row);
         }
         state.mark_hosted(ACCOUNT, &hosted.instance).unwrap();
+        store
+            .webxdc_storage()
+            .delete(ACCOUNT, &stale_channel.instance_hex())
+            .unwrap();
         let stale_at = NOW - WEBXDC_STALE_AFTER_MS - 1;
-        for row in [&stale_channel, &stale_dm, &hosted] {
+        for row in [&stale_channel, &with_snapshot, &stale_dm, &hosted] {
             state.mark_opened(ACCOUNT, &row.instance, stale_at).unwrap();
         }
         state
             .mark_opened(ACCOUNT, &recent.instance, NOW - WEBXDC_STALE_AFTER_MS)
             .unwrap();
         let dm_state = bytes(&store, &stale_dm).state;
-        let storage_before = bytes(&store, &stale_channel).web_storage;
         let expected = bytes(&store, &stale_channel).state;
         let all = state.instances_page(ACCOUNT, None, 100).unwrap();
         let ids: Vec<_> = all.instances.iter().map(|row| row.instance).collect();
@@ -622,8 +648,8 @@ mod tests {
         assert_eq!(sweep.cleared, 1);
         assert_eq!(sweep.kept_hosted, 1);
         assert_eq!(sweep.freed_bytes, expected);
-        // Stale: the channel app's state rebuilds from its lane and its localStorage stays;
-        // the DM keeps its history state and its localStorage.
+        // Stale: the channel app's state rebuilds from its lane; the DM keeps its history state
+        // and its localStorage.
         assert!(
             state
                 .instance(ACCOUNT, &stale_channel.instance)
@@ -632,18 +658,20 @@ mod tests {
             "the instance row stays, so nothing is orphaned"
         );
         assert_eq!(sweep.cleared_instances, vec![stale_channel.instance]);
+        assert_eq!(bytes(&store, &stale_channel), WebxdcLocalBytes::default());
+        // Its snapshot may name the serial of the update it holds: the update keeps it.
         assert_eq!(
-            bytes(&store, &stale_channel),
-            WebxdcLocalBytes {
-                state: 0,
-                web_storage: storage_before
-            }
+            state
+                .updates(key(), ACCOUNT, &with_snapshot.instance, 0, 10)
+                .unwrap()[0]
+                .local_serial,
+            1
         );
         assert_eq!(bytes(&store, &stale_dm).state, dm_state);
         assert!(bytes(&store, &stale_dm).web_storage > 0);
         assert!(bytes(&store, &old_never_opened).web_storage > 0);
         // Recent, hosted and freshly created ones keep everything.
-        for row in [&recent, &hosted, &fresh_never_opened] {
+        for row in [&recent, &with_snapshot, &hosted, &fresh_never_opened] {
             let held = bytes(&store, row);
             assert!(
                 held.state > 0 && held.web_storage > 0,
@@ -668,9 +696,14 @@ mod tests {
         state
             .mark_opened(ACCOUNT, &row.instance, NOW - WEBXDC_STALE_AFTER_MS - 1)
             .unwrap();
+        let storage = store.webxdc_storage();
+        storage.delete(ACCOUNT, &row.instance_hex()).unwrap();
         let sweep = state.clear_stale(ACCOUNT, &[row.instance], NOW).unwrap();
         assert_eq!(sweep.cleared, 1);
-        let storage = store.webxdc_storage();
+        // The cleared Yapp is opened again and keeps something.
+        storage
+            .save(ACCOUNT, &row.instance_hex(), &[0x55; 64])
+            .unwrap();
         assert!(
             storage
                 .load(ACCOUNT, &row.instance_hex())

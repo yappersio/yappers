@@ -119,6 +119,35 @@ impl<'app> FriendPacketAuthoring<'app> {
             None,
             None,
             Some(owed_poll),
+            None,
+            entropy,
+            true,
+        )
+    }
+
+    /// Queues the friend packet a stored mini app update owes, signed at the update's own time,
+    /// and settles it in the same write; an [`hub_store::OutboxStoreError::AppUpdateSettled`]
+    /// one was queued before.
+    pub(crate) fn enqueue_owed_app_update<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        owed: &hub_store::WebxdcOwedPacket,
+        entropy: &mut E,
+    ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
+        self.enqueue_completing_send_attempt(
+            device,
+            local_manifest_authority,
+            owed.peer,
+            ContentType::new(hub_core::webxdc::WEBXDC_UPDATE_CONTENT_TYPE.to_owned())?,
+            PayloadClass::INLINE,
+            &owed.body,
+            owed.signed_at_ms,
+            None,
+            None,
+            None,
+            None,
+            Some(owed),
             entropy,
             true,
         )
@@ -148,6 +177,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             created_at_ms,
             None,
             Some(expires_at_ms),
+            None,
             None,
             None,
             entropy,
@@ -182,6 +212,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             Some(expires_at_ms),
             Some(hub_store::DmHistoryShareCommit::Approval(approval)),
             None,
+            None,
             entropy,
             true,
         )
@@ -212,6 +243,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             None,
             Some(expires_at_ms),
             Some(hub_store::DmHistoryShareCommit::Request(request)),
+            None,
             None,
             entropy,
             true,
@@ -247,6 +279,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             None,
             None,
             None,
+            None,
             entropy,
             true,
         )
@@ -266,6 +299,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         expires_at_ms: Option<u64>,
         share: Option<hub_store::DmHistoryShareCommit<'_>>,
         owed_poll: Option<&hub_core::direct_message::DirectMessagePoll>,
+        owed_app_update: Option<&hub_store::WebxdcOwedPacket>,
         entropy: &mut E,
         retry_view_invalidation: bool,
     ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
@@ -490,6 +524,20 @@ impl<'app> FriendPacketAuthoring<'app> {
                     )
                     .map_err(mailbox_authoring_error),
             }
+        } else if let Some(owed) = owed_app_update {
+            self.app
+                .store()
+                .mailbox()
+                .author_and_enqueue_owed_app_update(
+                    sender,
+                    peer_account,
+                    local.manifest.id_body.governance_heads.as_slice(),
+                    mailbox,
+                    owed,
+                    entropy,
+                    build,
+                )
+                .map_err(mailbox_authoring_error)
         } else {
             self.app
                 .store()
@@ -531,6 +579,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                     expires_at_ms,
                     share,
                     None,
+                    owed_app_update,
                     entropy,
                     false,
                 );
@@ -634,6 +683,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             PayloadClass::INLINE,
             payload,
             created_at_ms,
+            None,
             None,
             None,
             None,

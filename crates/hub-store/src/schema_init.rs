@@ -327,6 +327,11 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::WEBXDC_ACTIVITY)?;
     write.open_table(schema::WEBXDC_ACTIVITY_AT)?;
     write.open_table(schema::WEBXDC_OPENED_AT)?;
+    write.open_table(schema::WEBXDC_INSTANCES_REVISION)?;
+    write.open_table(schema::WEBXDC_OWED_PACKETS)?;
+    write.open_table(schema::WEBXDC_ACCEPTED_UPDATES)?;
+    write.open_table(schema::WEBXDC_OWED_SETUPS)?;
+    write.open_table(schema::WEBXDC_STORAGE_ASIDE)?;
     write.open_table(schema::ROOM_SCOPED_SEAL_HOLDERS)?;
     write.open_table(schema::ROOM_SCOPED_REACTION_STATES)?;
     write.open_table(schema::ROOM_SCOPED_REACTION_REACTORS)?;

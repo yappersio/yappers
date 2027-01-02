@@ -552,6 +552,10 @@ pub use vault::{
     remove_vault_directory,
 };
 pub use webxdc_state::{
+    WEBXDC_ACCEPTED_UPDATES_PER_INSTANCE, WebxdcAcceptedUpdate, WebxdcOwedPacket,
+    WebxdcOwedPacketCursor, WebxdcOwedSetup, WebxdcSetupPlace, WebxdcWaitingUpdate,
+};
+pub use webxdc_state::{
     WEBXDC_STALE_AFTER_MS, WebxdcActivityCursor, WebxdcAuthorOutcome, WebxdcBundleRef, WebxdcCarry,
     WebxdcCarrySource, WebxdcContext, WebxdcInstance, WebxdcInstancePage, WebxdcLaneUpdate,
     WebxdcLocalBytes, WebxdcLocalClear, WebxdcMode, WebxdcOwnShare, WebxdcPlace,

@@ -235,6 +235,8 @@ struct EnqueueEffects<'message> {
     /// Hostile audit of land/c2 (B2.4): the packet is a friend re-sync answer, an automatic
     /// delivery that replaces the one pending to the same peer.
     resync_answer: bool,
+    /// The owed mini app packet this enqueue queues: it is settled in the same write.
+    owed_app_update: Option<&'message crate::WebxdcOwedPacket>,
 }
 
 pub struct OutboxRepository<'store> {
@@ -289,11 +291,11 @@ pub use give_up::{
     GiveUpCutoffs, GiveUpPage, MAX_GIVE_UP_PAGE, UNDELIVERED_AFTER_MS, UNDELIVERED_CONTROL_AFTER_MS,
 };
 use metadata::{decode_meta, encode_meta};
-pub use pending_index::{PendingRouteCursor, PendingRoutePeerPage};
 pub(crate) use pending_index::{
-    app_update_has_room_in_write, audit_pending_index, rebuild_pending_index,
-    retirement_blocked_in_write,
+    APP_UPDATE_ROUTE_PENDING, app_update_has_room_in_write, audit_pending_index,
+    rebuild_pending_index, retirement_blocked_in_write,
 };
+pub use pending_index::{PendingRouteCursor, PendingRoutePeerPage};
 use pending_index::{decode_pending_index_key, pending_route_bounds, reindex_pending_in_write};
 use support::*;
 pub(crate) use terminal::{audit_terminal_index, rebuild_terminal_index};
@@ -329,6 +331,9 @@ pub enum OutboxStoreError {
     MessageArchive(#[from] crate::MessageArchiveStoreError),
     #[error(transparent)]
     HubCard(#[from] crate::HubCardStoreError),
+    /// The owed mini app packet is queued already; nothing was written.
+    #[error("the mini app update's packet is queued already")]
+    AppUpdateSettled,
     /// FE-02: the send request this enqueue completes committed already, or
     /// its rows could not be read; nothing was written.
     #[error(transparent)]
@@ -2163,6 +2168,7 @@ mod tests {
                     acceptance: None,
                     dm_history_share: None,
                     resync_answer,
+                    owed_app_update: None,
                 }),
             )
         };

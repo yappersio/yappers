@@ -271,6 +271,122 @@ async fn dm_send_and_receive_append_no_source_operation() {
     assert_eq!(received.state, NetworkActivityState::Received);
 }
 
+/// A Yapp update whose packet could not be queued when it was written still reaches the friend,
+/// before the next one and once.
+#[tokio::test]
+async fn an_owed_yapp_packet_reaches_the_friend_in_order_and_once() {
+    let Friends { alice, bob } = friends().await;
+    let salt = [0x15; 32];
+    let instance = hub_core::webxdc::dm_instance_id(alice.account_id, bob.account_id, &salt);
+    for (local, peer) in [(&alice, &bob), (&bob, &alice)] {
+        let record = hub_store::WebxdcInstance {
+            account: local.account_id,
+            instance,
+            created_by: alice.account_id,
+            place: hub_store::WebxdcPlace::Dm {
+                peer: peer.account_id,
+                message_delivery_id: hub_core::ids::DeliveryId::from_bytes([4; 16]),
+            },
+            salt,
+            manifest_name: "App".to_owned(),
+            icon_hash: None,
+            bundle_hash: [5; 32],
+            bundle: hub_store::WebxdcBundleRef {
+                content_id: hub_core::ids::ContentId::from_bytes([6; 32]),
+                ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([7; 32]),
+                ciphertext_bytes: 2,
+                plaintext_bytes: 1,
+                file_name: "app.xdc".to_owned(),
+                media_type: "application/x-webxdc".to_owned(),
+            },
+            next_sequence: 1,
+            next_serial: 1,
+            dropped_updates: 0,
+            last_seen_serial: 0,
+            created_at_ms: 1,
+            mode: Default::default(),
+        };
+        assert!(
+            local
+                .app
+                .store()
+                .webxdc_state()
+                .insert_instance(
+                    &hub_crypto::WebxdcStorageKey::for_device(&local.device),
+                    &record,
+                )
+                .unwrap()
+        );
+    }
+    let key = hub_crypto::WebxdcStorageKey::for_device(&alice.device);
+    // Two updates are written; the packet of neither was queued before the app ended.
+    for payload in [r#"{"n":1}"#, r#"{"n":2}"#] {
+        alice
+            .app
+            .webxdc()
+            .author_update(
+                alice.account_id,
+                &instance,
+                alice.device.device_id(),
+                &key,
+                payload,
+                "",
+                false,
+            )
+            .unwrap();
+    }
+    let outbox = || {
+        let (mut pending, _) = alice
+            .app
+            .store()
+            .outbox()
+            .pending_account_page(alice.account_id, None, 100)
+            .unwrap();
+        pending.retain(|delivery| {
+            delivery.envelope.content_type.as_str() == hub_core::webxdc::WEBXDC_UPDATE_CONTENT_TYPE
+        });
+        pending.sort_by_key(|delivery| delivery.envelope.packet_seq);
+        pending
+    };
+    assert!(outbox().is_empty());
+    let webxdc = alice.app.store().webxdc_state();
+    let mut after = None;
+    while let Some(packet) = webxdc
+        .next_owed_packet(&key, alice.account_id, after.as_ref())
+        .unwrap()
+    {
+        assert!(crate::enqueue_owed_app_update(&alice.app, &alice.device, &packet).unwrap());
+        // A second pass that read the same row queues nothing.
+        assert!(!crate::enqueue_owed_app_update(&alice.app, &alice.device, &packet).unwrap());
+        after = Some(packet.next());
+    }
+    let queued = outbox();
+    assert_eq!(queued.len(), 2);
+    for delivery in &queued {
+        deliver(&alice, &bob, delivery);
+    }
+    let held: Vec<(u64, Vec<u8>)> = bob
+        .app
+        .store()
+        .webxdc_state()
+        .updates(
+            &hub_crypto::WebxdcStorageKey::for_device(&bob.device),
+            bob.account_id,
+            &instance,
+            0,
+            10,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|update| (update.author_serial, update.payload))
+        .collect();
+    assert_eq!(
+        held,
+        [(1, br#"{"n":1}"#.to_vec()), (2, br#"{"n":2}"#.to_vec())]
+    );
+    assert!(!webxdc.outgoing_waits(alice.account_id).unwrap());
+}
+
 #[tokio::test]
 async fn activity_exposes_mailbox_custody_and_exact_device_read_progress() {
     use hub_core::mailbox::{copy::InnerKind, storage_types::client_send::DeliveryProgress};

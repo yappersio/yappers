@@ -16,6 +16,14 @@ pub use hub_crypto::MAX_WEBXDC_INSTANCE_BYTES;
 /// bound: object -- the size of one item; nothing accumulates.
 pub const MAX_WEBXDC_STORAGE_ROW_BYTES: usize = hub_crypto::MAX_SEALED_WEBXDC_STORAGE_BYTES + 8;
 const ROW_VERSION: u8 = 1;
+/// The most rows set aside one instance keeps; the oldest goes first.
+///
+/// bound: live -- a ring: the oldest row goes when a new one comes.
+const ASIDE_PER_INSTANCE: usize = 2;
+/// The most rows set aside one account keeps; the oldest goes first.
+///
+/// bound: live -- a ring: the oldest row goes when a new one comes.
+const ASIDE_PER_ACCOUNT: usize = 8;
 
 /// The value is `version || sealed bytes`; the sealed bytes carry their own
 /// nonce and authentication tag.
@@ -50,6 +58,32 @@ pub(crate) fn row_key(account: AccountId, instance: &str) -> Vec<u8> {
     key.extend_from_slice(account.as_bytes());
     key.extend_from_slice(instance.as_bytes());
     key
+}
+
+/// Removes every row set aside for `instance`, in the write that removes its data. Returns their
+/// bytes.
+pub(crate) fn forget_aside_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+    instance: &str,
+) -> Result<u64, StoreError> {
+    let prefix = row_key(account, instance);
+    let mut table = write.open_table(schema::WEBXDC_STORAGE_ASIDE)?;
+    let mut keys = Vec::new();
+    for entry in table.range::<&[u8]>(prefix.as_slice()..)? {
+        let (key, _) = entry?;
+        if !key.value().starts_with(&prefix) {
+            break;
+        }
+        keys.push(key.value().to_vec());
+    }
+    let mut freed = 0_u64;
+    for key in keys {
+        if let Some(row) = table.remove(key.as_slice())? {
+            freed = freed.saturating_add(row.value().len() as u64);
+        }
+    }
+    Ok(freed)
 }
 
 fn decode_key(key: &[u8]) -> Result<(AccountId, String), WebxdcStorageStoreError> {
@@ -110,6 +144,55 @@ impl<'store> WebxdcStorageRepository<'store> {
         }
         write.commit()?;
         Ok(())
+    }
+
+    /// Sets `instance`'s row aside, as it is, at `now_ms`: this build cannot read it, and its
+    /// Yapp starts with fresh storage. Nothing is destroyed but the oldest rows set aside past
+    /// the bounds. Returns whether there was a row.
+    pub fn set_aside(
+        &self,
+        account: AccountId,
+        instance: &str,
+        now_ms: u64,
+    ) -> Result<bool, WebxdcStorageStoreError> {
+        validate_instance(instance)?;
+        let key = row_key(account, instance);
+        let write = crate::durable_write(&self.store.database())?;
+        {
+            let Some(row) = write
+                .open_table(schema::WEBXDC_STORAGE)?
+                .remove(key.as_slice())?
+                .map(|row| row.value().to_vec())
+            else {
+                return Ok(false);
+            };
+            let mut table = write.open_table(schema::WEBXDC_STORAGE_ASIDE)?;
+            let mut aside = Vec::new();
+            for entry in table.range::<&[u8]>(account.as_bytes().as_slice()..)? {
+                let (held, _) = entry?;
+                if !held.value().starts_with(account.as_bytes()) {
+                    break;
+                }
+                aside.push(held.value().to_vec());
+            }
+            // The time is the key's last eight bytes.
+            aside.sort_by_key(|held| held[held.len().saturating_sub(8)..].to_vec());
+            let mut of_instance = aside.iter().filter(|held| held.starts_with(&key)).count();
+            let mut of_account = aside.len();
+            for held in aside {
+                let same = held.starts_with(&key);
+                if of_account >= ASIDE_PER_ACCOUNT || (same && of_instance >= ASIDE_PER_INSTANCE) {
+                    table.remove(held.as_slice())?;
+                    of_account -= 1;
+                    of_instance -= usize::from(same);
+                }
+            }
+            let mut aside_key = key;
+            aside_key.extend_from_slice(&now_ms.to_be_bytes());
+            table.insert(aside_key.as_slice(), row.as_slice())?;
+        }
+        write.commit()?;
+        Ok(true)
     }
 
     /// Remove `instance`'s row: whether there was one.
@@ -228,6 +311,48 @@ mod tests {
             storage.save(ACCOUNT, "one", &oversized),
             Err(WebxdcStorageStoreError::RowTooLarge)
         ));
+    }
+
+    fn aside(store: &Store) -> Vec<Vec<u8>> {
+        let read = store.database().begin_read().unwrap();
+        read.open_table(schema::WEBXDC_STORAGE_ASIDE)
+            .unwrap()
+            .iter()
+            .unwrap()
+            .map(|entry| entry.unwrap().1.value().to_vec())
+            .collect()
+    }
+
+    /// A row this build cannot read is kept byte for byte, within its bounds, and goes only
+    /// with its instance's data.
+    #[test]
+    fn an_unreadable_row_is_set_aside_within_bounds() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let storage = store.webxdc_storage();
+        assert!(!storage.set_aside(ACCOUNT, "one", 1).unwrap());
+        for round in 1..=3_u64 {
+            storage
+                .save(ACCOUNT, "one", format!("sealed-{round}").as_bytes())
+                .unwrap();
+            assert!(storage.set_aside(ACCOUNT, "one", round).unwrap());
+            assert_eq!(storage.load(ACCOUNT, "one").unwrap(), None);
+        }
+        assert_eq!(
+            aside(&store),
+            [b"\x01sealed-2".to_vec(), b"\x01sealed-3".to_vec()],
+            "the newest two of an instance stay, as they were stored"
+        );
+        for other in 0..10_u64 {
+            let name = format!("other-{other}");
+            storage.save(ACCOUNT, &name, b"sealed").unwrap();
+            storage.set_aside(ACCOUNT, &name, 10 + other).unwrap();
+        }
+        assert_eq!(aside(&store).len(), ASIDE_PER_ACCOUNT);
+        let write = store.database().begin_write().unwrap();
+        assert!(forget_aside_in_write(&write, ACCOUNT, "other-9").unwrap() > 0);
+        write.commit().unwrap();
+        assert_eq!(aside(&store).len(), ASIDE_PER_ACCOUNT - 1);
     }
 
     #[test]

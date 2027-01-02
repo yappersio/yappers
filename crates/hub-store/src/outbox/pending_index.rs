@@ -71,6 +71,21 @@ pub(crate) fn app_update_has_room_in_write(
     Ok(true)
 }
 
+impl OutboxRepository<'_> {
+    /// Whether the route to `peer` takes another mini app update now
+    /// ([`app_update_has_room_in_write`]). Nothing is written.
+    pub fn app_update_has_room(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+    ) -> Result<bool, OutboxStoreError> {
+        let write = self.store.database().begin_write()?;
+        let room = app_update_has_room_in_write(&write, local, peer);
+        write.abort()?;
+        room
+    }
+}
+
 /// Retirement may not strand owned controls, including future retry rows: whether the route
 /// from `local` to `peer` holds a pending friend decision. REL-11: the whole route is read, so
 /// any number of pending messages (which retirement cancels) never holds it; only a decision

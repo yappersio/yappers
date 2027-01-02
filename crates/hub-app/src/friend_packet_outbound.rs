@@ -111,6 +111,32 @@ pub fn enqueue_friend_packet_owing_poll(
     })
 }
 
+/// Queues the friend packet a stored mini app update owes and settles it in the same write.
+/// False when it was queued already; nothing is written then.
+pub fn enqueue_owed_app_update(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    owed: &hub_store::WebxdcOwedPacket,
+) -> Result<bool, FriendPacketOutboundError> {
+    let mut entropy = OsEntropy;
+    let local_authority = app.current_manifest_authority(owed.account)?;
+    match app.friend_packet_authoring().enqueue_owed_app_update(
+        device,
+        local_authority,
+        owed,
+        &mut entropy,
+    ) {
+        Ok(_) => {
+            app.signal_delivery_retry_for_new_work(owed.account, owed.peer);
+            Ok(true)
+        }
+        Err(FriendPacketAuthoringError::Outbox(hub_store::OutboxStoreError::AppUpdateSettled)) => {
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// [`enqueue_friend_packet_for_retry`] for the DM the send request
 /// `request_id` of this device's user names (FE-02): the enqueue drops the
 /// request's unsent row and keeps the delivery as its receipt in one write. A
