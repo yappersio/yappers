@@ -1915,6 +1915,66 @@ where
     }
 }
 
+/// How long after a step met this device's own unfinished work the session's
+/// timed steps are due again ([`LocalWait`]).
+const SCOPED_SYNC_LOCAL_WAIT: Duration = Duration::from_secs(1);
+
+/// Whether `error` says only that this device's own work is not done yet --
+/// permission or index work of the room waits, another writer changed what a
+/// step had read -- which no peer caused and time settles. A peer's protocol
+/// violation, a link's end and a store's failure are none of these.
+fn waits_locally(error: &ScopedSyncError) -> bool {
+    use hub_store::PeerGovernanceStoreError;
+    matches!(
+        error,
+        ScopedSyncError::App(
+            ScopedRoomError::Pending { .. }
+                | ScopedRoomError::ActionAdmissionUnavailable
+                | ScopedRoomError::PeerGovernance(
+                    PeerGovernanceStoreError::FrontierChanged
+                        | PeerGovernanceStoreError::RefreshInProgress,
+                )
+        )
+    )
+}
+
+/// SYNC-ROBUST: no local wait ends a session. A step of the loop that meets
+/// one ([`waits_locally`]) is left undone: its own timer, the repairs, the
+/// next anti-entropy round or the sweep that follows the room's permission
+/// work does it again. The timed steps hold off for
+/// [`SCOPED_SYNC_LOCAL_WAIT`] meanwhile, so one still due never spins the
+/// loop.
+#[derive(Default)]
+struct LocalWait(Option<tokio::time::Instant>);
+
+impl LocalWait {
+    /// What `step` came to, `None` when it waits locally.
+    fn keep<T>(
+        &mut self,
+        step: &'static str,
+        result: Result<T, ScopedSyncError>,
+    ) -> Result<Option<T>, ScopedSyncError> {
+        match result {
+            Ok(done) => Ok(Some(done)),
+            Err(error) if waits_locally(&error) => {
+                tracing::debug!(
+                    step,
+                    ?error,
+                    "scoped sync: a step waits on this device's own work; the session goes on"
+                );
+                self.0 = Some(tokio::time::Instant::now() + SCOPED_SYNC_LOCAL_WAIT);
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Until when the timed steps hold off, while they do at `now`.
+    fn until(&self, now: tokio::time::Instant) -> Option<tokio::time::Instant> {
+        self.0.filter(|until| *until > now)
+    }
+}
+
 enum LoopControl {
     Continue,
     Stop,
@@ -2004,6 +2064,9 @@ enum LoopStep {
     HistoryDue,
     HistoryWake,
     HistoryCapacity,
+    /// The timed steps held off for a local wait are due again
+    /// ([`LocalWait`]).
+    LocalWaitOver,
     ReportChanged,
     Frame(Option<Result<RoomScopedFrameRead, ScopedSyncError>>),
     /// ADR 0055 plan slice S23c2a: one command from this session's own
@@ -2294,10 +2357,17 @@ async fn run_scoped_sync_loop_body(
     super::bot_interactions::session_started(app, room_id, peer_account_id, queue);
     join_request_relay::session_started(app, room_id, peer_account_id, queue);
     super::reporting::session_changed(app, room_id, peer_account_id, queue, true);
+    let mut local_wait = LocalWait::default();
     // ADR 0055 plan slice S46g: the channel objects this device reads and
     // does not hold, which its history's widening leaves it without.
-    want_objects(app, room_id, peer_account_id, &mut peer)?;
-    advance_pulls(app, room_id, queue, &repair, &mut peer)?;
+    local_wait.keep(
+        "objects",
+        want_objects(app, room_id, peer_account_id, &mut peer),
+    )?;
+    local_wait.keep(
+        "pulls",
+        advance_pulls(app, room_id, queue, &repair, &mut peer),
+    )?;
 
     // The first anti-entropy round (ADR 0055 plan slice M11e: digests) is one
     // full interval from now: the opening digests immediately above already
@@ -2395,6 +2465,7 @@ async fn run_scoped_sync_loop_body(
         // for any reason, including one this module's author did not
         // anticipate -- surfaces as a typed `Protocol` error here, at this
         // exact step, instead of hanging the session silently.
+        let waits_until = local_wait.until(tokio::time::Instant::now());
         let bundle_due = next_bundle_due(&peer);
         let reaction_due = peer
             .reaction_continuations
@@ -2436,10 +2507,17 @@ async fn run_scoped_sync_loop_body(
                 _ = queue.reports().changes() => LoopStep::ReportChanged,
                 _ = interval.tick() => LoopStep::Tick,
                 _ = app.sibling_wake.catchup.notified() => LoopStep::Tick,
-                _ = peer.opening.refresh_due() => LoopStep::OpeningRefresh,
-                _ = wait_bundle_due(bundle_due) => LoopStep::BundleDue,
+                _ = wait_history_due(waits_until) => LoopStep::LocalWaitOver,
+                // A step that waits on this device's own work is due again
+                // only once its wait is over.
+                _ = peer.opening.refresh_due(), if waits_until.is_none() => {
+                    LoopStep::OpeningRefresh
+                }
+                _ = wait_bundle_due(bundle_due), if waits_until.is_none() => LoopStep::BundleDue,
                 _ = wait_history_due(reaction_due) => LoopStep::ReactionDue,
-                _ = wait_history_due(history_due), if history_active => LoopStep::HistoryDue,
+                _ = wait_history_due(history_due), if history_active && waits_until.is_none() => {
+                    LoopStep::HistoryDue
+                }
                 _ = history_wake.notified(), if history_active => LoopStep::HistoryWake,
                 _ = queue.capacity_changed(), if history_blocked => LoopStep::HistoryCapacity,
                 next = frame_rx.recv() => LoopStep::Frame(next),
@@ -2470,6 +2548,7 @@ async fn run_scoped_sync_loop_body(
             }
             LoopStep::LinkClosed(closed) => return Err(ScopedSyncError::LinkClosed(closed)),
             LoopStep::WriterFailed(error) => return Err(error),
+            LoopStep::LocalWaitOver => {}
             LoopStep::OpeningRefresh => {
                 let before = peer.opening.status();
                 let snapshot = peer.opening.local_snapshot();
@@ -2482,21 +2561,30 @@ async fn run_scoped_sync_loop_body(
                     });
                 if changed && peer.opening.status() != OpeningStatus::Unknown {
                     answered_digests.clear();
-                    send_opening(
-                        app,
-                        room_id,
-                        peer_account_id,
-                        queue,
-                        gossip,
-                        &mut peer,
-                        false,
-                    )
-                    .await?;
+                    local_wait.keep(
+                        "opening",
+                        send_opening(
+                            app,
+                            room_id,
+                            peer_account_id,
+                            queue,
+                            gossip,
+                            &mut peer,
+                            false,
+                        )
+                        .await,
+                    )?;
                 } else {
                     peer.opening.clear_refresh();
                 }
-                compare_received_opening(app, room_id, gossip, &mut peer)?;
-                advance_pulls(app, room_id, queue, &repair, &mut peer)?;
+                local_wait.keep(
+                    "opening",
+                    compare_received_opening(app, room_id, gossip, &mut peer),
+                )?;
+                local_wait.keep(
+                    "pulls",
+                    advance_pulls(app, room_id, queue, &repair, &mut peer),
+                )?;
                 if before != peer.opening.status() {
                     app.scoped_room_runtime
                         .runtime_events()
@@ -2504,13 +2592,16 @@ async fn run_scoped_sync_loop_body(
                 }
             }
             LoopStep::HistoryDue | LoopStep::HistoryWake => {
-                drive_ranged_history(
-                    app,
-                    room_id,
-                    queue,
-                    &mut peer,
-                    &repair,
-                    &mut authority_relay,
+                local_wait.keep(
+                    "ranged history",
+                    drive_ranged_history(
+                        app,
+                        room_id,
+                        queue,
+                        &mut peer,
+                        &repair,
+                        &mut authority_relay,
+                    ),
                 )?;
             }
             LoopStep::HistoryCapacity => {
@@ -2519,13 +2610,16 @@ async fn run_scoped_sync_loop_body(
                         .history_backfill()
                         .unblocked(room_id, session.id);
                 }
-                drive_ranged_history(
-                    app,
-                    room_id,
-                    queue,
-                    &mut peer,
-                    &repair,
-                    &mut authority_relay,
+                local_wait.keep(
+                    "ranged history",
+                    drive_ranged_history(
+                        app,
+                        room_id,
+                        queue,
+                        &mut peer,
+                        &repair,
+                        &mut authority_relay,
+                    ),
                 )?;
             }
             LoopStep::ReactionDue => {
@@ -2594,13 +2688,16 @@ async fn run_scoped_sync_loop_body(
                 }
             }
             LoopStep::BundleDue => {
-                drive_bundle_due(
-                    app,
-                    room_id,
-                    device,
-                    queue,
-                    &mut peer,
-                    tokio::time::Instant::now(),
+                local_wait.keep(
+                    "key bundles",
+                    drive_bundle_due(
+                        app,
+                        room_id,
+                        device,
+                        queue,
+                        &mut peer,
+                        tokio::time::Instant::now(),
+                    ),
                 )?;
             }
             LoopStep::ReportChanged => {
@@ -2612,31 +2709,49 @@ async fn run_scoped_sync_loop_body(
                     tokio::time::Instant::now(),
                 );
                 answered_digests.clear();
-                send_all_digests(app, room_id, peer_account_id, queue, gossip, &mut peer)?;
+                local_wait.keep(
+                    "digests",
+                    send_all_digests(app, room_id, peer_account_id, queue, gossip, &mut peer),
+                )?;
                 // ADR 0055 plan slice S27a: piggybacks on the existing
                 // anti-entropy tick rather than a dedicated timer -- see
                 // the module doc's "Account authority relay".
-                retry_stale_authority_requests(app, room_id, queue, &mut authority_relay)?;
+                local_wait.keep(
+                    "authorities",
+                    retry_stale_authority_requests(app, room_id, queue, &mut authority_relay),
+                )?;
                 // Recheck parked history even if its index-ready wake was missed.
                 app.scoped_room_runtime
                     .history_backfill()
                     .index_room_ready(app, room_id);
-                drive_ranged_history(
-                    app,
-                    room_id,
-                    queue,
-                    &mut peer,
-                    &repair,
-                    &mut authority_relay,
+                local_wait.keep(
+                    "ranged history",
+                    drive_ranged_history(
+                        app,
+                        room_id,
+                        queue,
+                        &mut peer,
+                        &repair,
+                        &mut authority_relay,
+                    ),
                 )?;
                 // ADR 0055 plan slice S46g: objects a widened history now
                 // reads -- every topic whose objects-only pulls ran out
                 // tried again from its start, since the peer may have come
                 // to hold them -- and the pulls whose turn came.
                 peer.retry_objects();
-                want_objects(app, room_id, peer_account_id, &mut peer)?;
-                advance_pulls(app, room_id, queue, &repair, &mut peer)?;
-                release_parked_heads(app, gossip, &repair, &mut peer)?;
+                local_wait.keep(
+                    "objects",
+                    want_objects(app, room_id, peer_account_id, &mut peer),
+                )?;
+                local_wait.keep(
+                    "pulls",
+                    advance_pulls(app, room_id, queue, &repair, &mut peer),
+                )?;
+                local_wait.keep(
+                    "parked heads",
+                    release_parked_heads(app, gossip, &repair, &mut peer),
+                )?;
                 // SYNC-ROBUST: a member profile greeting the writer refused
                 // goes out again.
                 profiles.retry(queue);
@@ -2670,51 +2785,63 @@ async fn run_scoped_sync_loop_body(
                 let may_change_snapshot = matches!(&frame.kind,
                     RoomScopedFrameKind::OpsPush { ops, .. } if !ops.as_slice().is_empty())
                     || matches!(&frame.kind, RoomScopedFrameKind::GossipPush { entries, .. } if !entries.as_slice().is_empty());
-                let outcome = handle_inbound_frame(
-                    app,
-                    room_id,
-                    peer_account_id,
-                    peer_device,
-                    peer_endpoint_id,
-                    queue,
-                    frame,
-                    &not_understood,
-                    &mut chase_budget,
-                    device,
-                    &mut pending_permit_requests,
-                    &mut pending_member_invite,
-                    &mut pending_space_wake,
-                    &mut authority_relay,
-                    &mut answered_digests,
-                    &mut peer,
-                    &mut delivery,
-                    gossip,
-                    &repair,
-                    voice,
-                    presence,
-                    profiles,
-                    viewing,
-                    holders,
-                    app_live,
-                )
-                .await?;
+                let outcome = local_wait.keep(
+                    "frame",
+                    handle_inbound_frame(
+                        app,
+                        room_id,
+                        peer_account_id,
+                        peer_device,
+                        peer_endpoint_id,
+                        queue,
+                        frame,
+                        &not_understood,
+                        &mut chase_budget,
+                        device,
+                        &mut pending_permit_requests,
+                        &mut pending_member_invite,
+                        &mut pending_space_wake,
+                        &mut authority_relay,
+                        &mut answered_digests,
+                        &mut peer,
+                        &mut delivery,
+                        gossip,
+                        &repair,
+                        voice,
+                        presence,
+                        profiles,
+                        viewing,
+                        holders,
+                        app_live,
+                    )
+                    .await,
+                )?;
                 match outcome {
-                    LoopControl::Continue => {}
-                    LoopControl::Stop => return Ok(()),
+                    None | Some(LoopControl::Continue) => {}
+                    Some(LoopControl::Stop) => return Ok(()),
                 }
                 if may_change_snapshot {
                     peer.opening.request_refresh();
                 }
-                drive_ranged_history(
-                    app,
-                    room_id,
-                    queue,
-                    &mut peer,
-                    &repair,
-                    &mut authority_relay,
+                local_wait.keep(
+                    "ranged history",
+                    drive_ranged_history(
+                        app,
+                        room_id,
+                        queue,
+                        &mut peer,
+                        &repair,
+                        &mut authority_relay,
+                    ),
                 )?;
-                advance_pulls(app, room_id, queue, &repair, &mut peer)?;
-                release_parked_heads(app, gossip, &repair, &mut peer)?;
+                local_wait.keep(
+                    "pulls",
+                    advance_pulls(app, room_id, queue, &repair, &mut peer),
+                )?;
+                local_wait.keep(
+                    "parked heads",
+                    release_parked_heads(app, gossip, &repair, &mut peer),
+                )?;
             }
             LoopStep::PermitCommand(command) => match command {
                 Some(SessionRequestCommand::Request {
@@ -2844,8 +2971,14 @@ async fn run_scoped_sync_loop_body(
                 // ADR 0055 plan slice S46g: the peer's newly readable topics
                 // are compared by digest, or pulled whole while this device
                 // holds nothing of them.
-                open_gained_topics(app, room_id, queue, gossip, &mut peer, &gained)?;
-                advance_pulls(app, room_id, queue, &repair, &mut peer)?;
+                local_wait.keep(
+                    "gained topics",
+                    open_gained_topics(app, room_id, queue, gossip, &mut peer, &gained),
+                )?;
+                local_wait.keep(
+                    "pulls",
+                    advance_pulls(app, room_id, queue, &repair, &mut peer),
+                )?;
             }
             LoopStep::ClaimsReturned(open) => {
                 claims_open = open;
@@ -2856,8 +2989,14 @@ async fn run_scoped_sync_loop_body(
                         peer.want_pull(topic, RoomScopedTopicPullPart::LANES);
                     }
                 }
-                advance_pulls(app, room_id, queue, &repair, &mut peer)?;
-                release_parked_heads(app, gossip, &repair, &mut peer)?;
+                local_wait.keep(
+                    "pulls",
+                    advance_pulls(app, room_id, queue, &repair, &mut peer),
+                )?;
+                local_wait.keep(
+                    "parked heads",
+                    release_parked_heads(app, gossip, &repair, &mut peer),
+                )?;
             }
         }
         let before = peer.opening.status();
@@ -8572,6 +8711,7 @@ async fn handle_ops_push(
     let arrival = admission::ScopedArrival::Pulled {
         origin: Some(peer_account_id),
     };
+    let offered = ops.len();
     let outcome = process_inbound_push_off_workers(
         app,
         room_id,
@@ -8582,7 +8722,14 @@ async fn handle_ops_push(
         |scope| gossip.peer_may_read_scope(scope),
         |operation| gossip.is_arriving(operation),
     )
-    .await?;
+    .await
+    .inspect_err(|error| {
+        // What a local wait left unadmitted is asked for again: no pull
+        // running meanwhile counts as a catch-up.
+        if waits_locally(error) {
+            app.scoped_room_runtime.note_pending_drops(room_id, offered);
+        }
+    })?;
     // ADR 0055 plan slice M11c: the room's duplicate table records these
     // verdicts too, so a later push or announcement of an operation left
     // pending or rejected here goes no further.
@@ -10711,27 +10858,30 @@ fn history_chain_of(place: &index::ContentPlace) -> index::HistoryChainRef {
     }
 }
 
-/// Checks that `scope` names a writer lane of `channel` (W3), so a chain
-/// pull can never make a responder serve another channel's history.
-fn require_history_chain(
+/// Whether `scope` names a writer lane of `channel` this device holds (W3),
+/// so a chain pull can never make a responder serve another channel's
+/// history. An asker derives the lane from governance and may name one
+/// nobody opened yet, which is no fault: such a pull, like one of another
+/// channel's lane, is answered with an empty page.
+fn holds_history_chain(
     store: &Store,
     room_id: RoomId,
     channel: RoomChannelId,
     scope: RoomScopeId,
-) -> Result<(), ScopedSyncError> {
-    let lane = store
+) -> Result<bool, ScopedSyncError> {
+    let Some(lane) = store
         .room_scoped_known_scope(room_id, scope)
         .map_err(ScopedRoomError::from)?
         .filter(|lane| lane.kind == RoomScopeKind::WRITER_LANE && lane.channel_id == Some(channel))
-        .ok_or(ScopedSyncError::Protocol(
-            "history chain is not a writer lane of the channel",
-        ))?;
+    else {
+        return Ok(false);
+    };
     if derive_room_scope_id(&lane).map_err(ScopedRoomError::from)? != scope {
         return Err(ScopedSyncError::Protocol(
             "history chain scope does not derive itself",
         ));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The ORIGINAL operation at `(seq, operation)` of `chain`, checked against
@@ -10934,8 +11084,8 @@ fn serve_history_within(
 /// `None`, the segment below the anchor `before` names otherwise, or, with
 /// `within`, the rest of that segment. One run a page, seeded and named in
 /// `floors`. A chain this device holds nothing of, or knows no anchor of,
-/// yields an empty page; a scope that is no writer lane of the channel is
-/// refused by the caller.
+/// yields an empty page, as the caller answers for a scope it holds as no
+/// writer lane of the channel.
 fn serve_history_chain(
     store: &Store,
     pull: &hub_core::room_scoped_session::RoomScopedHistoryPull,
@@ -11479,8 +11629,9 @@ fn build_history_page(
         ));
     }
     let parts = if let Some((scope, _, _)) = pull.ext.chain {
-        require_history_chain(store, room_id, channel, scope)?;
-        if pull.ext.within.is_some() {
+        if !holds_history_chain(store, room_id, channel, scope)? {
+            HistoryPageParts::empty()
+        } else if pull.ext.within.is_some() {
             serve_history_within(store, pull, channel, since, limit, &mut work)?
                 .unwrap_or_else(HistoryPageParts::empty)
         } else {
@@ -12553,6 +12704,84 @@ impl HistoryReadProbe {
         app.scoped_room_runtime
             .history_backfill()
             .unsupported(room, self.0.history_session.as_ref().unwrap().id);
+    }
+}
+
+#[cfg(test)]
+mod local_wait_tests {
+    use super::*;
+    use hub_store::PeerGovernanceStoreError;
+
+    /// SYNC-ROBUST: only this device's own unfinished work keeps the session;
+    /// a protocol violation, a closed link and a missing Space end it as ever.
+    #[tokio::test(start_paused = true)]
+    async fn only_a_local_wait_keeps_the_session_and_holds_its_timed_steps_off() {
+        for waiting in [
+            ScopedRoomError::Pending { missing: 0 },
+            ScopedRoomError::ActionAdmissionUnavailable,
+            ScopedRoomError::PeerGovernance(PeerGovernanceStoreError::FrontierChanged),
+            ScopedRoomError::PeerGovernance(PeerGovernanceStoreError::RefreshInProgress),
+        ] {
+            let mut wait = LocalWait::default();
+            let now = tokio::time::Instant::now();
+            assert_eq!(wait.until(now), None);
+            let kept = wait.keep::<()>("test", Err(waiting.into()));
+            assert!(matches!(kept, Ok(None)), "the session goes on");
+            let until = wait.until(now).expect("the timed steps hold off");
+            assert_eq!(until, now + SCOPED_SYNC_LOCAL_WAIT);
+            assert_eq!(wait.until(until), None, "and are due again after");
+        }
+        for ending in [
+            ScopedSyncError::Protocol("a peer's violation"),
+            ScopedSyncError::TaskPanicked,
+            ScopedSyncError::App(ScopedRoomError::SpaceNotFound {
+                room_id: RoomId::from_bytes([1; 32]),
+            }),
+            ScopedSyncError::App(ScopedRoomError::PeerGovernance(
+                PeerGovernanceStoreError::InvalidEvidence,
+            )),
+        ] {
+            let mut wait = LocalWait::default();
+            assert!(wait.keep::<()>("test", Err(ending)).is_err());
+            assert_eq!(wait.until(tokio::time::Instant::now()), None);
+        }
+        let mut wait = LocalWait::default();
+        assert!(matches!(wait.keep("test", Ok(7)), Ok(Some(7))));
+        assert_eq!(wait.until(tokio::time::Instant::now()), None);
+    }
+
+    /// Two sessions relaying one account's authority at once: the merge that
+    /// lost runs again on what the other left, a bounded number of times,
+    /// and any other failure is final at once.
+    #[test]
+    fn a_merge_another_writer_overtook_runs_again_within_a_bound() {
+        let mut runs = 0;
+        let merged = crate::scoped_room::merge_over_changes(|| {
+            runs += 1;
+            if runs < 3 {
+                Err(PeerGovernanceStoreError::FrontierChanged)
+            } else {
+                Ok(runs)
+            }
+        });
+        assert!(matches!(merged, Ok(3)));
+        let mut runs = 0;
+        let lost = crate::scoped_room::merge_over_changes::<()>(|| {
+            runs += 1;
+            Err(PeerGovernanceStoreError::FrontierChanged)
+        });
+        assert!(matches!(
+            lost,
+            Err(PeerGovernanceStoreError::FrontierChanged)
+        ));
+        assert_eq!(runs, 4);
+        let mut runs = 0;
+        let refused = crate::scoped_room::merge_over_changes::<()>(|| {
+            runs += 1;
+            Err(PeerGovernanceStoreError::InvalidEvidence)
+        });
+        assert!(refused.is_err());
+        assert_eq!(runs, 1);
     }
 }
 

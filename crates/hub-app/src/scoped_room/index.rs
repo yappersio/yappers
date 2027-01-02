@@ -5112,7 +5112,10 @@ impl<'a> IndexBatch<'a> {
     /// as the incarnation its grant goes to: such a grant counts from the
     /// moment its incarnation has effect (ADR 0055 plan slice S46a). One
     /// range read of seal-recipient rows per acceptance or genesis, the
-    /// records that found an incarnation.
+    /// records that found an incarnation. A seal's row is read as stored,
+    /// whether or not permission work of its channel waits: the worker judges
+    /// what a release gives it afresh, and a seal that work finds with effect
+    /// releases its epoch then ([`Self::recompute`]).
     fn release_named_seals(
         &mut self,
         operations: &[SignedRoomScopedOperation],
@@ -5140,7 +5143,7 @@ impl<'a> IndexBatch<'a> {
                         .and_then(|bytes| bytes.try_into().ok())
                         .ok_or_else(corrupt)?,
                 );
-                if let Some(row) = self.content(seal)?
+                if let Some(row) = self.stored_content(seal)?
                     && row.standing == ContentStanding::Effective
                     && let Some(epoch) = row.epoch
                 {

@@ -752,6 +752,8 @@ struct QueueTestKnobs {
     poisoned: Mutex<std::collections::BTreeSet<hub_core::ids::RoomOperationId>>,
     /// The next group's admission panics instead.
     panic_next: std::sync::atomic::AtomicBool,
+    /// How many of the next admissions meet permission work that waits.
+    local_waits: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -836,6 +838,30 @@ impl AdmissionQueues {
             && operation_ids
                 .into_iter()
                 .any(|operation_id| poisoned.contains(operation_id))
+    }
+
+    /// Makes the next `count` admissions fail as one that reads a channel
+    /// whose permission work waits does.
+    pub(in crate::scoped_room) fn wait_next(&self, count: usize) {
+        self.knobs
+            .local_waits
+            .store(count, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How many admissions [`Self::wait_next`] still fails.
+    pub(in crate::scoped_room) fn waits_left(&self) -> usize {
+        self.knobs
+            .local_waits
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether this admission is one [`Self::wait_next`] fails.
+    pub(super) fn takes_wait(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.knobs
+            .local_waits
+            .fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1))
+            .is_ok()
     }
 
     /// Makes the next group's admission panic instead of admitting it.

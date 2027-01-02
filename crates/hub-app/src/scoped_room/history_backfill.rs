@@ -404,6 +404,15 @@ struct Room {
     /// Space's other channels meanwhile.
     unavailable: BTreeMap<(u64, RoomChannelId), Instant>,
     blocked: BTreeSet<u64>,
+    /// The sessions that refused one chain's pull before serving any page:
+    /// whether their peers serve ranged history at all shows only in a
+    /// channel's page, so they are asked for no chain until they serve one.
+    unproven: BTreeSet<u64>,
+    /// A chain's pull held the Space's one request until its session was
+    /// given up: no other goes before the channels' own pages while a
+    /// session may serve one, so stuck chains never keep a pass from running
+    /// -- or from falling back.
+    passes_first: bool,
     /// Since when each channel's pass has had a page that failed to land,
     /// until one of its pages lands. A pass stalled for
     /// [`CHANNEL_UNAVAILABLE_FOR`] falls back however many sessions the
@@ -470,6 +479,8 @@ impl Room {
             fell_back: BTreeSet::new(),
             unavailable: BTreeMap::new(),
             blocked: BTreeSet::new(),
+            unproven: BTreeSet::new(),
+            passes_first: false,
             stalled: BTreeMap::new(),
             waiting_source: None,
             index_wait: BTreeMap::new(),
@@ -707,21 +718,57 @@ impl Room {
             .as_ref()
             .is_some_and(|selected| selected.session == id && selected.channel == channel)
             && let Some((job_id, mut job)) = self.settle_selected(now)
-            && !job.target
         {
+            self.passes_first = true;
             // M3: a hole job goes to another session, and the peer that gave
             // up counts as tried so another round may replace it. A target
             // stays opportunistic and is dropped with its turn.
-            job.session = None;
-            self.chains.insert(job_id, job);
-            if let Some((peer, _)) = self.sessions.get(&id) {
-                self.sources.entry(channel).or_default().tried.insert(*peer);
+            if !job.target {
+                job.session = None;
+                self.chains.insert(job_id, job);
+                if let Some((peer, _)) = self.sessions.get(&id) {
+                    self.sources.entry(channel).or_default().tried.insert(*peer);
+                }
+                self.ran_out(channel);
             }
-            self.ran_out(channel);
         }
         if self.channel_unavailable(channel, now) || self.channel_stalled(channel, now) {
             self.fallback.insert(topic);
         }
+    }
+    /// Session `id`'s peer refused the pull of one chain it was asked for: an
+    /// answer about that chain. The chain cools down and no other session is
+    /// asked the same: a target goes, and a hole counts the peer as tried,
+    /// which opens a bounded round with another ([`Self::ran_out`]).
+    fn refuse_chain(&mut self, id: u64, now: Instant) {
+        let Some((_, job)) = self.settle_selected(now) else {
+            return;
+        };
+        let Some((peer, capability)) = self.sessions.get(&id).copied() else {
+            return;
+        };
+        if capability != Capability::Bound {
+            self.unproven.insert(id);
+        }
+        if !job.target {
+            self.sources
+                .entry(job.channel)
+                .or_default()
+                .tried
+                .insert(peer);
+            self.ran_out(job.channel);
+        }
+    }
+    /// Whether a channel's own page waits for a session that may serve it,
+    /// whose peer reads the channel (`reads`).
+    fn pass_waits(&self, now: Instant, reads: impl Fn(AccountId, RoomChannelId) -> bool) -> bool {
+        self.topics.values().any(|topic| {
+            self.sessions.iter().any(|(id, (peer, _))| {
+                topic.serves(*id)
+                    && self.serves_channel(*id, topic.channel, now)
+                    && reads(*peer, topic.channel)
+            })
+        })
     }
     fn all_unavailable(&self) -> bool {
         !self.sessions.is_empty()
@@ -861,6 +908,7 @@ impl Book {
             room.sessions.remove(&id);
             room.unavailable.retain(|(session, _), _| *session != id);
             room.blocked.remove(&id);
+            room.unproven.remove(&id);
             room.index_wait.remove(&id);
             room.tails_pages.retain(|(session, _), _| *session != id);
             room.walk_pages.retain(|(session, _), _| *session != id);
@@ -1014,6 +1062,15 @@ impl Book {
         let Some(membership) = governance.channel_lane_basis(channel, hint.0) else {
             return;
         };
+        // A device that opened the channel's key already needs no seal.
+        if governance.channel_key_epoch(channel).is_some_and(|epoch| {
+            matches!(
+                super::cached_channel_epoch_key(app, &governance, channel, epoch.epoch_id),
+                Ok(Some(_))
+            )
+        }) {
+            return;
+        }
         let Ok(scope) =
             derive_room_scope_id(&authoring::writer_scope(room, channel, hint.0, membership))
         else {
@@ -1419,6 +1476,7 @@ impl Book {
             room.unavailable.clear();
             room.waiting_source = None;
             room.blocked.clear();
+            room.passes_first = false;
             room.stalled.clear();
             room.index_wait.clear();
             room.walk_after = None;
@@ -1659,12 +1717,18 @@ impl Book {
                     && !room.channel_marked_unavailable(id, job.channel, Instant::now())
             });
         // G3/G7 targets keep their priority. A hole repair waits behind the
-        // open channel's head pages, then goes before every other page.
+        // open channel's head pages, then goes before every other page --
+        // unless a chain's pull just got stuck, or this session's peer refused
+        // one and has served no page yet.
+        let chains_wait = room.unproven.contains(&id)
+            || (room.passes_first
+                && room.pass_waits(now, |peer, channel| history_readable(&state, peer, channel)));
         let chain_job = room
             .chains
             .iter()
             .filter(|(_, job)| {
-                job.session.is_none_or(|session| session == id)
+                !chains_wait
+                    && job.session.is_none_or(|session| session == id)
                     && (job.target || !head_waiting)
                     && askable(job.channel)
             })
@@ -1750,6 +1814,7 @@ impl Book {
             room.chains.remove(&job_id);
             room.running_chains.insert(job_id, job);
             room.selected = Some(selected);
+            room.passes_first = false;
             return Ok(true);
         }
         let Some((topic, channel)) = topic_job else {
@@ -1926,6 +1991,7 @@ impl Book {
         }
         if let Some((_, capability)) = room.sessions.get_mut(&id) {
             *capability = Capability::Bound;
+            room.unproven.remove(&id);
         }
         room.held = Some(HeldPage {
             page,
@@ -2466,9 +2532,41 @@ impl Book {
         drop(rooms);
         self.wake(room_id).notify_waiters();
     }
+    /// Session `id`'s peer answered a history pull with `Unsupported`, which
+    /// names neither the pull nor a reason. Asked for one chain, the peer
+    /// does not serve that chain ([`Room::refuse_chain`]); asked for a
+    /// channel's page after it served others, that channel. A peer that never
+    /// served a page and refuses a channel's serves the Space none: its
+    /// session is given up for ranged history.
     pub(super) fn unsupported(&self, room_id: RoomId, id: u64) {
+        let now = Instant::now();
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(room) = rooms.get_mut(&room_id) {
+            let bound = room
+                .sessions
+                .get(&id)
+                .is_some_and(|(_, capability)| *capability == Capability::Bound);
+            let asked = room
+                .selected
+                .as_ref()
+                .filter(|selected| selected.session == id)
+                .map(|selected| (selected.channel, selected.topic, selected.chain.is_some()));
+            let answered = match asked {
+                Some((_, _, true)) => {
+                    room.refuse_chain(id, now);
+                    true
+                }
+                Some((channel, topic, false)) if bound => {
+                    room.give_up_channel(id, channel, topic, now);
+                    true
+                }
+                _ => false,
+            };
+            if answered {
+                drop(rooms);
+                self.wake(room_id).notify_waiters();
+                return;
+            }
             if let Some((_, capability)) = room.sessions.get_mut(&id) {
                 *capability = Capability::Unavailable;
             }
