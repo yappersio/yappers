@@ -5,11 +5,11 @@
 
 import { getConversationPageAround } from "../../bridge/backend";
 import { commandErrorCode } from "../../bridge/commandErrors";
-import { attachmentDownloadProgress } from "../../bridge/downloadsBridge";
 import { scopedChannelMessagesAround } from "../../bridge/scopedMessagesBridge";
 import { webxdcClose, webxdcOpen, type WebxdcChannelInstance, type WebxdcRect, type WebxdcStatus } from "../../bridge/webxdcBridge";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { attachmentMetadataSnapshot } from "../../shared/files/attachmentSafety";
+import { watchDownloadProgress } from "../downloads/downloadProgressPoll";
 import { dmTransferKey, dmTransfers, type DmFileTarget, type DmTransfer } from "../messages/dmAttachmentStore";
 import { cancelScopedAttachmentFetch, downloadScopedAttachment } from "../scopedSpaces/scopedAttachmentReceiveActions";
 import { clearWebxdcRunner, webxdcStore, type WebxdcRunner } from "./webxdcStore";
@@ -45,23 +45,13 @@ function trackDownload(kind: "dm" | "space", id: string, report: Report) {
   let active = true;
   let waiting = false;
   let fraction: number | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const read = async () => {
-    try {
-      const rows = await attachmentDownloadProgress();
-      if (!active) return;
-      const row = rows.find((item) => item.kind === kind && item.id === id);
-      if (row && row.totalBytes > 0) {
-        fraction = Math.min(1, row.receivedBytes / row.totalBytes);
-        report({ waiting: false, fraction });
-      } else if (waiting) report({ waiting, fraction });
-    } catch {
-      // Keep the last progress while the native reporter is unavailable.
-    }
-    if (active) timer = setTimeout(read, waiting ? 1500 : 500);
-  };
   report({ waiting });
-  void read();
+  const stopWatching = watchDownloadProgress(kind, id, (row) => {
+    if (row !== null && row.totalBytes > 0) {
+      fraction = Math.min(1, row.receivedBytes / row.totalBytes);
+      report({ waiting: false, fraction });
+    } else if (waiting) report({ waiting, fraction });
+  });
   return {
     waiting(received?: number, total?: number) {
       if (!active) return;
@@ -72,7 +62,7 @@ function trackDownload(kind: "dm" | "space", id: string, report: Report) {
     stop() {
       if (!active) return;
       active = false;
-      clearTimeout(timer);
+      stopWatching();
       report(null);
     },
   };
