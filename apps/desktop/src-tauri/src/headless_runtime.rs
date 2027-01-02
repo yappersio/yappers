@@ -58,6 +58,9 @@ pub(super) fn start_services_in(
     tasks.spawn(open_content_storage(Arc::clone(state)));
     tasks.spawn(content_gc(Arc::clone(state)));
     spawn_backup_production(Arc::clone(state), tasks);
+    tasks.spawn(Arc::clone(state).run_yapp_outgoing(|_, code| {
+        tracing::warn!(code, "a Yapp update was given up");
+    }));
     let state = Arc::clone(state);
     tasks.spawn(async move { state.run_last_resort_rebind(|_| {}).await });
     crate::heap_trim::start();

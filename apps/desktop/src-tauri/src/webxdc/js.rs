@@ -39,7 +39,8 @@ pub(crate) struct InitialData {
     /// The one host API number, `window.webxdc.yappers.api` and the manifest's gate.
     pub(crate) api: u16,
     pub(crate) local: BTreeMap<String, String>,
-    pub(crate) storage_quota_bytes: usize,
+    /// What the person agreed to for this bundle, within the host's maximum.
+    pub(crate) storage_quota_bytes: u64,
     /// `webxdc.notifications` exists only for a Yapp whose manifest asks for it; this is its
     /// permission when the view opened (every call is checked again by the host).
     pub(crate) notifications: Option<crate::yapp_notify::PermissionState>,
@@ -67,10 +68,33 @@ impl InitialData {
             deployer_is_bot: false,
             api: hub_core::webxdc::MINIAPP_HOST_API,
             local,
-            storage_quota_bytes: WEBXDC_STORAGE_QUOTA_BYTES,
+            storage_quota_bytes: WEBXDC_STORAGE_QUOTA_BYTES as u64,
             notifications: None,
             link_video: false,
             theme: None,
+        }
+    }
+
+    /// Sets the storage quota the bridge holds this bundle to.
+    pub(crate) fn with_storage_quota(mut self, bytes: u64) -> Self {
+        self.storage_quota_bytes = bytes;
+        self
+    }
+
+    /// The same data without the storage map: what a script injected into every frame carries.
+    /// Only the app's own pages use the map, and each is served with the whole data.
+    #[cfg(any(mobile, test))]
+    pub(crate) fn without_storage(&self) -> Self {
+        Self {
+            self_addr: self.self_addr.clone(),
+            self_name: self.self_name.clone(),
+            context: self.context.clone(),
+            deployer_addr: self.deployer_addr.clone(),
+            deployer_name: self.deployer_name.clone(),
+            local: BTreeMap::new(),
+            notifications: self.notifications,
+            theme: self.theme.clone(),
+            ..*self
         }
     }
 
@@ -320,6 +344,7 @@ mod tests {
             "deployerIsBot: initial.deployerIsBot === true",
             "Object.freeze(api)",
             "storageQuotaBytes",
+            "__webxdcStorageKept",
             "MAX_QUEUED_UPDATES",
             "MAX_QUEUED_BYTES",
             "SEND_SPACING_MS",

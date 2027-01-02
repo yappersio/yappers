@@ -191,11 +191,16 @@ pub struct Handle {
 impl Handle {
     /// Queues an event; a full queue drops it (counted), never waits. False when dropped.
     pub fn send_event(&self, event: Value) -> bool {
-        if self.events.try_send(event).is_err() {
+        let sent = self.offer_event(event);
+        if !sent {
             self.dropped_events.fetch_add(1, Ordering::Relaxed);
-            return false;
         }
-        true
+        sent
+    }
+
+    /// Queues an event its caller offers again when the queue has no room now: false then.
+    pub(crate) fn offer_event(&self, event: Value) -> bool {
+        self.events.try_send(event).is_ok()
     }
 
     pub fn stop(&self) {

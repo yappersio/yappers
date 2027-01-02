@@ -67,6 +67,46 @@ struct Live {
     chat_lock: hub_store::ChatLockTarget,
     /// Dropping it ends the send worker.
     outgoing: mpsc::Sender<Vec<u8>>,
+    /// Ends with the channel: a frame still queued for either worker goes nowhere.
+    session: SessionOwner,
+}
+
+/// One live participation. Its workers hand a frame on only while it lasts.
+#[derive(Default)]
+struct Session {
+    ended: Mutex<bool>,
+}
+
+impl Session {
+    fn lock(&self) -> MutexGuard<'_, bool> {
+        self.ended.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn has_ended(&self) -> bool {
+        *self.lock()
+    }
+
+    /// Runs `work` unless the session ended; an end waits for it, so the work never reaches the
+    /// session that comes next.
+    fn run<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
+        let ended = self.lock();
+        (!*ended).then(work)
+    }
+}
+
+/// The live channel's hold on its session: dropping it ends the session.
+struct SessionOwner(Arc<Session>);
+
+impl SessionOwner {
+    fn end(&self) {
+        *self.0.lock() = true;
+    }
+}
+
+impl Drop for SessionOwner {
+    fn drop(&mut self) {
+        self.end();
+    }
 }
 
 /// A page's joined channel intent: enough to rejoin after a temporary hidden pause.
@@ -93,6 +133,8 @@ enum Channel {
     Joining {
         intent: Box<Intent>,
         paused: bool,
+        /// The join that settles this: an earlier one that lands late does not.
+        attempt: u64,
     },
     Live(Box<Live>),
     /// The page joined, but a temporary hide tore the network session down. Showing the
@@ -197,12 +239,14 @@ impl RealtimeLink {
             *channel = Channel::Paused(Box::new(intent));
             return Ok(());
         }
+        let attempt = self.next_generation.fetch_add(1, Ordering::Relaxed);
         *channel = Channel::Joining {
             intent: Box::new(intent.clone()),
             paused: false,
+            attempt,
         };
         drop(channel);
-        self.spawn_join(runtime, intent, app);
+        self.spawn_join(runtime, intent, attempt, app);
         Ok(())
     }
 
@@ -210,6 +254,7 @@ impl RealtimeLink {
         self: &Arc<Self>,
         runtime: Arc<crate::account_host::AccountRuntime>,
         intent: Intent,
+        attempt: u64,
         app: AppHandle,
     ) {
         let link = Arc::clone(self);
@@ -226,8 +271,7 @@ impl RealtimeLink {
                 let mut channel = link.lock();
                 let still_wanted = matches!(
                     &*channel,
-                    Channel::Joining { intent: current, .. }
-                        if current.account == account && current.instance == instance
+                    Channel::Joining { attempt: current, .. } if *current == attempt
                 );
                 match joined {
                     Ok(joined) if still_wanted => {
@@ -248,6 +292,7 @@ impl RealtimeLink {
                         } else {
                             let generation = link.next_generation.fetch_add(1, Ordering::Relaxed);
                             let (outgoing, queued) = mpsc::channel::<Vec<u8>>(OUTGOING_FRAMES);
+                            let session = Arc::new(Session::default());
                             spawner.spawn(
                                 "webxdc-realtime-send",
                                 send_worker(
@@ -255,6 +300,7 @@ impl RealtimeLink {
                                     account,
                                     instance,
                                     joined.carrier,
+                                    Arc::clone(&session),
                                     queued,
                                 ),
                             );
@@ -265,6 +311,7 @@ impl RealtimeLink {
                                     app.clone(),
                                     instance_hex.clone(),
                                     generation,
+                                    Arc::clone(&session),
                                     joined.frames,
                                 ),
                             );
@@ -278,14 +325,19 @@ impl RealtimeLink {
                                 carrier: joined.carrier,
                                 chat_lock,
                                 outgoing,
+                                session: SessionOwner(session),
                             }));
                             JoinSettled::Live
                         }
                     }
                     Ok(joined) => {
-                        state.webxdc_realtime_leave(account, instance, joined.carrier);
+                        // The instance has one session: a newer join of this page owns it now.
+                        if matches!(&*channel, Channel::Idle | Channel::Paused(_)) {
+                            state.webxdc_realtime_leave(account, instance, joined.carrier);
+                        }
                         JoinSettled::Dropped
                     }
+                    Err(_) if !still_wanted => JoinSettled::Dropped,
                     Err(refusal) => settle_refused(
                         &mut channel,
                         account,
@@ -342,6 +394,7 @@ impl RealtimeLink {
         let Channel::Live(live) = previous else {
             return;
         };
+        live.session.end();
         live.state
             .webxdc_realtime_leave(live.account, live.instance, live.carrier);
         if let Some(app) = &live.app {
@@ -374,7 +427,7 @@ impl RealtimeLink {
             }
         };
         // A lock that came up while suspended never silently reconnects on resume.
-        let Some(intent) = self.resume_intent(intent) else {
+        let Some((intent, attempt)) = self.resume_intent(intent) else {
             return;
         };
         let Some(app) = intent.app.clone() else {
@@ -385,12 +438,12 @@ impl RealtimeLink {
             self.abandon(&intent);
             return;
         };
-        self.spawn_join(runtime, intent, app);
+        self.spawn_join(runtime, intent, attempt, app);
     }
 
     /// Checks the lock and moves the page's paused intent to `Joining`; `None` clears it
     /// when a lock blocks the resume.
-    fn resume_intent(&self, intent: Intent) -> Option<Intent> {
+    fn resume_intent(&self, intent: Intent) -> Option<(Intent, u64)> {
         if intent.state.chat_lock_blocks(intent.chat_lock) || intent.state.app_ui_locked() {
             let mut channel = self.lock();
             if matches!(
@@ -410,11 +463,13 @@ impl RealtimeLink {
         ) {
             return None;
         }
+        let attempt = self.next_generation.fetch_add(1, Ordering::Relaxed);
         *channel = Channel::Joining {
             intent: Box::new(intent.clone()),
             paused: false,
+            attempt,
         };
-        Some(intent)
+        Some((intent, attempt))
     }
 
     /// A resume whose runtime vanished drops the intent instead of leaving it wedged.
@@ -451,6 +506,7 @@ impl RealtimeLink {
         let Channel::Live(live) = previous else {
             return;
         };
+        live.session.end();
         live.state
             .webxdc_realtime_leave(live.account, live.instance, live.carrier);
         if let Some(app) = &live.app {
@@ -565,21 +621,41 @@ fn joined_script(reason: Option<&'static str>) -> String {
     format!("window.__webxdcRealtimeJoined && window.__webxdcRealtimeJoined({argument});")
 }
 
-/// Sends what the view hands over, one frame at a time, on the channel's
-/// path; a frame the network cannot take is dropped.
+/// Hands each queued frame on, one at a time, until the queue closes or the session ends; what
+/// is still queued then is dropped.
+async fn drain<Fut: std::future::Future<Output = ()>>(
+    session: &Session,
+    mut frames: mpsc::Receiver<Vec<u8>>,
+    mut hand_on: impl FnMut(Vec<u8>) -> Fut,
+) {
+    while let Some(frame) = frames.recv().await {
+        if session.has_ended() {
+            return;
+        }
+        hand_on(frame).await;
+    }
+}
+
+/// Sends what the view hands over, on the channel's path; a frame the network cannot take is
+/// dropped.
 async fn send_worker(
     state: Arc<DesktopState>,
     account: AccountId,
     instance: WebxdcInstanceId,
     carrier: RealtimeCarrier,
-    mut queued: mpsc::Receiver<Vec<u8>>,
+    session: Arc<Session>,
+    queued: mpsc::Receiver<Vec<u8>>,
 ) {
-    while let Some(frame) = queued.recv().await {
+    let (state, held) = (&state, &session);
+    drain(&session, queued, |frame| async move {
         let sent = match carrier {
-            RealtimeCarrier::AppRoom => state.webxdc_room_realtime_send(account, instance, frame),
-            RealtimeCarrier::Channel => {
-                state.webxdc_channel_realtime_send(account, instance, frame)
-            }
+            // These two send on whatever session the account is in now: never on the next one.
+            RealtimeCarrier::AppRoom => held
+                .run(|| state.webxdc_room_realtime_send(account, instance, frame))
+                .unwrap_or(Ok(())),
+            RealtimeCarrier::Channel => held
+                .run(|| state.webxdc_channel_realtime_send(account, instance, frame))
+                .unwrap_or(Ok(())),
             RealtimeCarrier::Dm => state
                 .webxdc_realtime_send(account, instance, frame)
                 .await
@@ -588,7 +664,8 @@ async fn send_worker(
         if let Err(error) = sent {
             tracing::debug!(?error, "a mini app realtime frame was dropped");
         }
-    }
+    })
+    .await;
 }
 
 /// Hands every received frame to the view while it shows the instance.
@@ -597,18 +674,21 @@ async fn receive_pump(
     app: AppHandle,
     instance_hex: String,
     generation: u64,
-    mut frames: mpsc::Receiver<Vec<u8>>,
+    session: Arc<Session>,
+    frames: mpsc::Receiver<Vec<u8>>,
 ) {
-    while let Some(frame) = frames.recv().await {
+    let (app, instance_hex) = (&app, &instance_hex);
+    drain(&session, frames, |frame| async move {
         let script = receive_script(&frame);
-        if super::runner::evaluate_in_view(&app, instance_hex.clone(), script)
+        if super::runner::evaluate_in_view(app, instance_hex.clone(), script)
             .await
             .is_err()
         {
             // The view went away: the frame is gone with it.
             tracing::debug!("a mini app realtime frame had no view");
         }
-    }
+    })
+    .await;
     link.ended(generation);
 }
 
@@ -735,6 +815,7 @@ mod tests {
             carrier: RealtimeCarrier::Dm,
             chat_lock,
             outgoing,
+            session: SessionOwner(Arc::default()),
         }));
         (link, frames)
     }
@@ -791,6 +872,7 @@ mod tests {
             carrier: RealtimeCarrier::Dm,
             chat_lock: resumed.chat_lock,
             outgoing,
+            session: SessionOwner(Arc::default()),
         }));
         assert_eq!(link.send(vec![3]), Ok(()));
         assert_eq!(resumed_frames.try_recv().unwrap(), vec![3]);
@@ -798,6 +880,55 @@ mod tests {
 
         link.leave();
         assert!(matches!(&*link.lock(), Channel::Idle));
+    }
+
+    /// Frames still queued when their session ends are dropped: neither worker hands them to the
+    /// session that comes next, and an end waits for the frame on its way.
+    #[tokio::test]
+    async fn frames_queued_for_an_ended_session_go_nowhere() {
+        let owner = SessionOwner(Arc::default());
+        let session = Arc::clone(&owner.0);
+        let (outgoing, frames) = mpsc::channel(OUTGOING_FRAMES);
+        for frame in 1..=3 {
+            outgoing.try_send(vec![frame]).unwrap();
+        }
+        let entered = Arc::new(tokio::sync::Semaphore::new(0));
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let handed = Arc::new(Mutex::new(Vec::new()));
+        let worker = {
+            let (entered, release, handed) = (
+                Arc::clone(&entered),
+                Arc::clone(&release),
+                Arc::clone(&handed),
+            );
+            tokio::spawn(async move {
+                drain(&session, frames, |frame| {
+                    let (entered, release, handed) = (
+                        Arc::clone(&entered),
+                        Arc::clone(&release),
+                        Arc::clone(&handed),
+                    );
+                    async move {
+                        handed.lock().unwrap().push(frame);
+                        entered.add_permits(1);
+                        release.acquire().await.unwrap().forget();
+                    }
+                })
+                .await;
+            })
+        };
+        entered.acquire().await.unwrap().forget();
+        // The channel is replaced while the first frame is on its way.
+        drop(owner);
+        release.add_permits(3);
+        worker.await.unwrap();
+        assert_eq!(*handed.lock().unwrap(), vec![vec![1]]);
+        drop(outgoing);
+
+        let ended = SessionOwner(Arc::default());
+        assert_eq!(ended.0.run(|| 1), Some(1));
+        ended.end();
+        assert_eq!(ended.0.run(|| 1), None);
     }
 
     /// Pausing while a join is in flight keeps it paused; resuming before it lands lets
@@ -820,6 +951,7 @@ mod tests {
                 page_joined: false,
             }),
             paused: false,
+            attempt: 1,
         };
         link.pause();
         assert!(matches!(
@@ -937,6 +1069,7 @@ mod tests {
                 page_joined: false,
             }),
             paused: false,
+            attempt: 1,
         };
         let outcome = settle_refused(
             &mut channel,

@@ -181,7 +181,7 @@ private class YappSurface(private val activity: Activity, private val service: C
         }
         val args = invoke.parseArgs(WebxdcOpenArgs::class.java)
         if (!YappIpc.scriptFits(args.script)) {
-          failOpen("TransactionTooLargeException")
+          failOpen("YappScriptTooLarge")
           return@openingStep
         }
         val view = SurfaceView(activity).apply {
@@ -321,9 +321,19 @@ private class YappSurface(private val activity: Activity, private val service: C
   fun evaluate(invoke: Invoke, args: WebxdcEvaluateArgs) = command(invoke) {
     val binder = currentControl(args.generation)
     worker.execute {
-      val sent = YappIpc.scriptFits(args.script) && send(binder, YappIpc.EVALUATE) {
-        it.writeLong(args.generation)
-        it.writeString(args.script)
+      val sent = if (YappIpc.scriptFits(args.script)) {
+        send(binder, YappIpc.EVALUATE) {
+          it.writeLong(args.generation)
+          it.writeString(args.script)
+        }
+      } else {
+        val bytes = YappIpc.pipedScript(args.script)
+        if (bytes == null) {
+          // The request is refused; the Yapp itself is fine.
+          main.post { invoke.reject("YappScriptTooLarge") }
+          return@execute
+        }
+        sendScript(binder, args.generation, bytes)
       }
       main.post {
         if (sent) invoke.resolve(JSObject())
@@ -331,6 +341,17 @@ private class YappSurface(private val activity: Activity, private val service: C
           invoke.reject("YappEvaluateFailed")
           processGone(args.generation)
         }
+      }
+    }
+  }
+
+  private fun sendScript(binder: IBinder, generation: Long, bytes: ByteArray): Boolean {
+    val pipe = runCatching { YappIpc.pipeOf(bytes) }.getOrNull() ?: return false
+    // The parcel holds its own copy of the read side; this one is closed either way.
+    return pipe.use { read ->
+      send(binder, YappIpc.EVALUATE_PIPE) {
+        it.writeLong(generation)
+        it.writeParcelable(read, 0)
       }
     }
   }

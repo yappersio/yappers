@@ -23,21 +23,40 @@
     }
   }
 
-  function quotaBytes(data) {
-    var total = 0;
-    for (var key in data) {
-      if (Object.prototype.hasOwnProperty.call(data, key)) {
-        total += byteLength(key) + byteLength(data[key]);
-      }
+  // Half of a surrogate pair is no text: it cannot cross the bridge, so the host would never keep
+  // what the page shows.
+  function isText(value) {
+    for (var index = 0; index < value.length; index += 1) {
+      var code = value.charCodeAt(index);
+      if (code < 0xd800 || code > 0xdfff) continue;
+      var next = value.charCodeAt(index + 1);
+      if (code > 0xdbff || !(next >= 0xdc00 && next <= 0xdfff)) return false;
+      index += 1;
     }
-    return total;
+    return true;
   }
 
   function makeShim(seed, persisted) {
     var data = Object.create(null);
+    // What `data` counts against the quota: each key and its value once, in UTF-8 bytes, as the
+    // host counts it.
+    var used = 0;
+    function put(key, value) {
+      drop(key);
+      data[key] = value;
+      used += byteLength(key) + byteLength(value);
+    }
+    function drop(key) {
+      if (!has(key)) return;
+      used -= byteLength(key) + byteLength(data[key]);
+      delete data[key];
+    }
+    function has(key) {
+      return Object.prototype.hasOwnProperty.call(data, key);
+    }
     for (var seedKey in seed) {
       if (Object.prototype.hasOwnProperty.call(seed, seedKey)) {
-        data[seedKey] = String(seed[seedKey]);
+        put(seedKey, String(seed[seedKey]));
       }
     }
     function keys() {
@@ -46,7 +65,7 @@
     function changed(message) {
       if (persisted) post(message);
     }
-    return {
+    return { shim: {
       get length() {
         return keys().length;
       },
@@ -60,42 +79,47 @@
       },
       getItem: function (key) {
         key = String(key);
-        return Object.prototype.hasOwnProperty.call(data, key) ? data[key] : null;
+        return has(key) ? data[key] : null;
       },
       setItem: function (key, value) {
         key = String(key);
         value = String(value);
+        var size = byteLength(key) + byteLength(value);
         if (byteLength(key) > 256 || byteLength(value) > 65536) {
           throw new Error("webxdc storage entry exceeds its size limit");
         }
-        var next = Object.create(null);
-        for (var existing in data) {
-          if (Object.prototype.hasOwnProperty.call(data, existing)) {
-            next[existing] = data[existing];
-          }
+        if (!isText(key) || !isText(value)) {
+          throw new Error("webxdc storage entry is not text");
         }
-        next[key] = value;
-        if (quotaBytes(next) > initial.storageQuotaBytes) {
+        var replaced = has(key) ? byteLength(key) + byteLength(data[key]) : 0;
+        if (used - replaced + size > initial.storageQuotaBytes) {
           throw new Error("webxdc storage quota exceeded");
         }
-        data = next;
+        put(key, value);
         changed({ type: "storage", op: "set", key: key, value: value });
       },
       removeItem: function (key) {
         key = String(key);
-        if (!Object.prototype.hasOwnProperty.call(data, key)) return;
-        delete data[key];
+        if (!has(key)) return;
+        drop(key);
         changed({ type: "storage", op: "delete", key: key });
       },
       clear: function () {
         data = Object.create(null);
+        used = 0;
         changed({ type: "storage", op: "clear" });
       }
-    };
+    },
+    // The host refused a write of `key`: it holds `value`, or nothing when null.
+    kept: function (key, value) {
+      if (typeof value === "string") put(key, value);
+      else drop(key);
+    } };
   }
 
-  var localStorageShim = makeShim(initial.local || Object.create(null), true);
-  var sessionStorageShim = makeShim(Object.create(null), false);
+  var localStorageOwner = makeShim(initial.local || Object.create(null), true);
+  var localStorageShim = localStorageOwner.shim;
+  var sessionStorageShim = makeShim(Object.create(null), false).shim;
 
   function installStorage(name, value) {
     try {
@@ -118,53 +142,41 @@
   installStorage("localStorage", localStorageShim);
   installStorage("sessionStorage", sessionStorageShim);
 
-  // Every accepted update is a log entry, so a burst queues in order instead
-  // of overwriting. The queue is bounded, and its pace matches the host's
-  // token bucket (20 at once, then one a second) with a little timer headroom,
-  // so the host never rate-drops an update the page already accepted.
+  // Every accepted update is a log entry. It is the host's at once, which keeps it and sends it
+  // at its own pace even when this page closes now. What the page counts here is how far behind
+  // that pace it is (20 at once, then one each spacing): past the bounds it is told so.
   var MAX_QUEUED_UPDATES = 200;
   var MAX_QUEUED_BYTES = 2 * 1024 * 1024;
   var SEND_BURST = 20;
   var SEND_SPACING_MS = 1100;
+  // The sizes of the accepted updates the host's pace has not reached yet, oldest first.
   var queued = [];
   var queuedBytes = 0;
   var tokens = SEND_BURST;
   var tokenTime = Date.now();
-  var timer = null;
 
-  function refillTokens(now) {
-    if (tokens >= SEND_BURST) {
-      tokenTime = now;
-      return;
-    }
+  function settleQueue(now) {
+    // A clock set back starts the spacing anew instead of stopping the queue.
+    if (now < tokenTime) tokenTime = now;
     var gained = Math.floor((now - tokenTime) / SEND_SPACING_MS);
-    if (gained <= 0) return;
-    tokens = Math.min(SEND_BURST, tokens + gained);
     tokenTime += gained * SEND_SPACING_MS;
-  }
-
-  function pump() {
-    timer = null;
-    var now = Date.now();
-    refillTokens(now);
+    tokens += gained;
     while (queued.length > 0 && tokens >= 1) {
       tokens -= 1;
-      var entry = queued.shift();
-      queuedBytes -= entry.bytes;
-      var message = {
-        type: "send-update",
-        payload: entry.payload,
-        summary: entry.summary
-      };
-      if (entry.checkpoint) message.checkpoint = true;
-      post(message);
+      queuedBytes -= queued.shift();
     }
-    if (queued.length > 0) {
-      timer = setTimeout(
-        pump,
-        Math.max(0, tokenTime + SEND_SPACING_MS - Date.now())
-      );
+    if (tokens >= SEND_BURST) {
+      tokens = SEND_BURST;
+      tokenTime = now;
     }
+  }
+
+  // JSON text escapes half a surrogate pair, which the host's parser refuses: it becomes the
+  // replacement character instead of costing the whole update.
+  function textOnly(json) {
+    return json.replace(/\\(?:u(d[89a-f][0-9a-f]{2})|[\s\S])/g, function (escape, half) {
+      return half === undefined ? escape : "\\ufffd";
+    });
   }
 
   function sendUpdate(update, description) {
@@ -189,64 +201,37 @@
     if (typeof text !== "string") {
       throw new Error("webxdc update is not JSON serializable");
     }
+    text = textOnly(text);
     if (byteLength(text) > 16000) {
       throw new Error("webxdc update exceeds sendUpdateMaxSize");
     }
-    var summary = typeof description === "string" ? description.slice(0, 1000) : "";
-    var entry = {
-      payload: JSON.parse(text),
-      summary: summary,
-      checkpoint: checkpoint === true,
-      bytes: byteLength(text) + byteLength(summary)
-    };
-    if (
-      queued.length >= MAX_QUEUED_UPDATES ||
-      queuedBytes + entry.bytes > MAX_QUEUED_BYTES
-    ) {
+    // The host makes the description one line.
+    var summary = typeof description === "string"
+      ? JSON.parse(textOnly(JSON.stringify(description.slice(0, 1000))))
+      : "";
+    var bytes = byteLength(text) + byteLength(summary);
+    settleQueue(Date.now());
+    if (queued.length >= MAX_QUEUED_UPDATES || queuedBytes + bytes > MAX_QUEUED_BYTES) {
       throw new Error("webxdc sendUpdate queue is full");
     }
-    queued.push(entry);
-    queuedBytes += entry.bytes;
-    if (timer === null) pump();
+    queued.push(bytes);
+    queuedBytes += bytes;
+    settleQueue(tokenTime);
+    var message = { type: "send-update", payload: JSON.parse(text), summary: summary };
+    if (checkpoint) message.checkpoint = true;
+    post(message);
   }
 
-  // Every update this page has received, in host serial order. The host
-  // delivers nothing until the app's first `setUpdateListener(listener,
-  // serial)`, then the stored updates after `serial` (standard webxdc; 0, the
-  // default, is all) and every live one after them: an app that keeps its own
-  // snapshot in storage passes its newest applied serial and gets only the
-  // tail, one that keeps none rebuilds from 0. A later `setUpdateListener`
-  // replays from what this page received.
-  var received = [];
-  var replayAsked = false;
-  var latestReceived = 0;
+  // The host delivers nothing until the app's `setUpdateListener(listener, serial)`, then the
+  // stored updates after `serial` (standard webxdc; 0, the default, is all) and every live one
+  // after them, in host serial order: an app that keeps its own snapshot in storage passes its
+  // newest applied serial and gets only the tail, one that keeps none rebuilds from 0. The page
+  // keeps no update: a later `setUpdateListener` asks the host again, and what was on its way
+  // for the listener before it is dropped here.
   var listener = null;
-  var listenerGeneration = 0;
-  var flushing = false;
-  // The newest serial handed to the listener. A serial at or below it is never
-  // handed again, so a snapshot row and its live delivery apply once.
+  var listenerId = 0;
+  // The newest serial handed to the listener. A serial at or below it is never handed again.
   var highestDelivered = 0;
-
-  function serialOf(update) {
-    return update && typeof update.serial === "number" ? update.serial : 0;
-  }
-
-  function remember(update) {
-    var serial = serialOf(update);
-    if (serial <= latestReceived) return false;
-    latestReceived = serial;
-    received.push(update);
-    return true;
-  }
-
-  function deliver(update) {
-    var serial = serialOf(update);
-    if (listener === null || serial <= highestDelivered) return;
-    highestDelivered = serial;
-    try {
-      listener(update);
-    } catch (_) {}
-  }
 
   function setUpdateListener(callback, serial) {
     if (typeof callback !== "function") {
@@ -254,29 +239,20 @@
     }
     var start = Number(serial);
     listener = callback;
-    highestDelivered = Number.isInteger(start) && start > 0 ? start : 0;
-    if (!replayAsked) {
-      replayAsked = true;
-      post({ type: "replay", after: highestDelivered });
-    }
-    listenerGeneration += 1;
-    var generation = listenerGeneration;
-    flushing = true;
-    setTimeout(function () {
-      if (generation !== listenerGeneration) return;
-      // A live update that arrives before this runs is remembered and handed
-      // here, after every older one.
-      for (var index = 0; index < received.length; index += 1) {
-        deliver(received[index]);
-      }
-      flushing = false;
-    }, 0);
+    listenerId += 1;
+    highestDelivered = Number.isSafeInteger(start) && start > 0 ? start : 0;
+    post({ type: "replay", after: highestDelivered, id: listenerId });
     return Promise.resolve();
   }
 
-  function receiveUpdate(update) {
-    if (!remember(update)) return;
-    if (!flushing) deliver(update);
+  function receiveUpdate(update, forListener) {
+    if (listener === null || forListener !== listenerId) return;
+    var serial = update && typeof update.serial === "number" ? update.serial : 0;
+    if (serial <= highestDelivered) return;
+    highestDelivered = serial;
+    try {
+      listener(update);
+    } catch (_) {}
   }
 
   // Realtime (note 33, S7): one channel at a time, joined on the first call.
@@ -381,6 +357,8 @@
 
   function receiveRealtime(data) {
     if (realtimeChannel === null || realtimeListener === null) return;
+    // Until the join is answered a frame can only be one of the channel left before.
+    if (realtimeSettle !== null) return;
     var bytes;
     try {
       bytes = fromBase64(String(data));
@@ -606,7 +584,7 @@
     });
   }
 
-  // A desktop streams what the person picked: the names and sizes first, then the bytes in
+  // The host streams what the person picked: the names and sizes first, then the bytes in
   // pieces, each kept as a Blob part at once (the browser may hold those on disk), then the end.
   var streamedImports = Object.create(null);
 
@@ -645,14 +623,14 @@
       var bytes = fromBase64(data);
       file.got += bytes.length;
       if (file.got > file.size) {
-        settleImportFiles(id, [], "webxdc_import_failed");
+        settleImportFiles(id, "webxdc_import_failed");
         return;
       }
       file.parts.push(new Blob([bytes]));
       armImportTimeout(id, 45000);
       post({ type: "import-ack", id: id, index: index, received: file.got });
     } catch (_) {
-      settleImportFiles(id, [], "webxdc_import_failed");
+      settleImportFiles(id, "webxdc_import_failed");
     }
   }
 
@@ -680,29 +658,15 @@
     entry.resolve(picked);
   }
 
-  function settleImportFiles(id, files, error) {
+  // An answer without files: a refusal, or an empty list when the person cancelled.
+  function settleImportFiles(id, error) {
     var entry = chatRequest(id);
     if (!entry) return;
     if (typeof error === "string" && error.length > 0) {
       entry.reject(new Error("webxdc.importFiles refused: " + error));
       return;
     }
-    if (!Array.isArray(files) || files.length > MAX_IMPORT_FILES) {
-      return entry.reject(new Error("webxdc.importFiles refused: webxdc_import_failed"));
-    }
-    var picked = [];
-    for (var index = 0; index < files.length; index += 1) {
-      var file = files[index];
-      if (!file || typeof file.name !== "string" || typeof file.data !== "string") {
-        return entry.reject(new Error("webxdc.importFiles refused: webxdc_import_failed"));
-      }
-      try {
-        picked.push(new File([fromBase64(file.data)], file.name));
-      } catch (_) {
-        return entry.reject(new Error("webxdc.importFiles refused: webxdc_import_failed"));
-      }
-    }
-    entry.resolve(picked);
+    entry.resolve([]);
   }
 
   // Yapp host calls: `webxdc.host.call(method, params)` asks the bot that deployed this Yapp
@@ -1065,9 +1029,9 @@
   }
   api.yappers = Object.freeze(extensions);
 
-  // The host's Compact press: post the app's export as `export-state` pieces of at most
-  // `pieceChars` characters, or one `missing` piece when there is none or it throws.
-  function postExportState(pieceChars) {
+  // The host's Compact press: post the app's export as `export-state` pieces of the request `id`,
+  // of at most `pieceChars` characters, or one `missing` piece when there is none or it throws.
+  function postExportState(pieceChars, id) {
     var text;
     try {
       text = exportState ? JSON.stringify(exportState()) : undefined;
@@ -1075,13 +1039,14 @@
       text = undefined;
     }
     if (typeof text !== "string") {
-      post({ type: "export-state", seq: 0, last: true, data: "", missing: true });
+      post({ type: "export-state", id: id, seq: 0, last: true, data: "", missing: true });
       return;
     }
     var count = Math.max(1, Math.ceil(text.length / pieceChars));
     for (var index = 0; index < count; index++) {
       post({
         type: "export-state",
+        id: id,
         seq: index,
         last: index === count - 1,
         data: text.slice(index * pieceChars, (index + 1) * pieceChars)
@@ -1168,7 +1133,8 @@
     __webxdcImportBegin: beginImport,
     __webxdcImportChunk: importChunk,
     __webxdcImportEnd: endImport,
-    __webxdcExportState: postExportState
+    __webxdcExportState: postExportState,
+    __webxdcStorageKept: localStorageOwner.kept
   };
   // Every Yapp gets the hook, locked before its own code runs, so a Yapp that opted out of the
   // theme cannot plant its own and read the host's look: for it the hook does nothing.

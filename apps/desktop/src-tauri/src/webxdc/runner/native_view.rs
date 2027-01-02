@@ -49,7 +49,7 @@ pub(super) fn register(request: ViewRequest, kind: ViewKind) -> Result<Registere
     super::lock_host(&request.host).pending_events.clear();
     let registered = Registered {
         generation,
-        script: js::with_frame_guard(&request.archive.prelude()),
+        script: js::with_frame_guard(&request.archive.injected_prelude()),
         url: request.view_url,
         bounds: request.bounds,
     };
@@ -406,6 +406,38 @@ mod tests {
             "a forgotten view serves nothing"
         );
         assert!(current_of(ViewKind::SelfTest).is_none());
+    }
+
+    /// A Yapp that keeps all it may still opens: the injected script fits one Android
+    /// transaction (`YappIpc.INLINE_SCRIPT_CHARS`) whatever the map holds, and the page is served
+    /// with the whole map before its own scripts.
+    #[tokio::test]
+    async fn a_full_storage_map_travels_with_the_page_and_not_with_the_script() {
+        const INLINE_SCRIPT_CHARS: usize = 128 * 1024;
+        let _serial = SERIAL.lock().await;
+        let host = Arc::new(Mutex::new(HostState::default()));
+        let (mut request, _receiver) = request(&host);
+        let mut archive = XdcArchive::self_test("<script>app()</script>");
+        archive.set_local(
+            (0..40)
+                .map(|index| (format!("key-{index}"), "<\"\u{1}".repeat(21_845)))
+                .collect(),
+        );
+        request.archive = Arc::new(archive);
+        let registered = register(request, ViewKind::SelfTest).unwrap();
+        assert!(registered.script.encode_utf16().count() < INLINE_SCRIPT_CHARS);
+        assert!(!registered.script.contains("key-39"));
+        let (_, body) = head_and_body(
+            &serve(
+                registered.generation,
+                "GET",
+                &format!("{ORIGIN}/index.html"),
+            )
+            .unwrap(),
+        );
+        let page = String::from_utf8(body).unwrap();
+        assert!(page.find("key-39").unwrap() < page.find("app()").unwrap());
+        forget(registered.generation);
     }
 
     fn request_again(host: &Arc<Mutex<HostState>>) -> ViewRequest {

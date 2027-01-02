@@ -178,6 +178,43 @@ impl<'store> PacketActivityRepository<'store> {
     }
 }
 
+/// When `account_id`'s packets of `content_type` were queued for sending, by friend: one range
+/// read over the account's rows.
+pub(crate) fn sent_times_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+    content_type: &str,
+) -> Result<crate::webxdc_state::SentTimes, StoreError> {
+    let table = read.open_table(schema::LOCAL_PACKET_ACTIVITY)?;
+    let mut sent = crate::webxdc_state::SentTimes::default();
+    let full = read_count(&table, account_id)? >= MAX_PACKET_ACTIVITY_ROWS;
+    for entry in table
+        .range::<&[u8]>((
+            Bound::Excluded(count_key_end(account_id).as_slice()),
+            Bound::Included(account_rows_end(account_id).as_slice()),
+        ))?
+        .rev()
+    {
+        let (key, value) = entry?;
+        let Ok(record) = decode_row(key.value(), value.value()) else {
+            continue;
+        };
+        // The oldest row kept: what came before it is no longer recorded.
+        if full && sent.known_from_ms == 0 {
+            sent.known_from_ms = record.created_at_ms;
+        }
+        if record.direction == ActivityDirection::SENT
+            && record.content_type.as_str() == content_type
+        {
+            sent.by_peer
+                .entry(record.peer_account)
+                .or_default()
+                .push(record.created_at_ms);
+        }
+    }
+    Ok(sent)
+}
+
 /// Writes `record`'s row, replacing the same row written before. Past the bound the account's
 /// oldest row is dropped.
 pub(crate) fn insert_in_write(

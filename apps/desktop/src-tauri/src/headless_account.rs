@@ -1929,60 +1929,119 @@ fn yapp_name(name: &str) -> String {
 /// and only a sync applies it to the instance, which then announces it
 /// (`HubApp::subscribe_webxdc_updates`). The desktop syncs the one app a person has open
 /// (`webxdc::spawn_channel_resync`); a headless account opens none, so it syncs every Yapp it
-/// holds in a channel whose content changed, and its bot's `yapp_update` events follow.
+/// holds in a channel whose content changed, and its bot's `yapp_update` events follow. After
+/// missed events it syncs each channel Yapp once.
 async fn resync_channel_yapps(state: Arc<DesktopState>) {
     let mut invalidations = state.subscribe_state_invalidations();
+    let mut yapps = ChannelYapps::default();
     loop {
-        let invalidation = match invalidations.recv().await {
-            Ok(invalidation) => invalidation,
-            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+        let (account, due) = match invalidations.recv().await {
+            Ok(invalidation) => {
+                let channels = invalidation
+                    .scopes
+                    .as_ref()
+                    .iter()
+                    .filter_map(|scope| match scope {
+                        hub_app::StateInvalidationScope::SpaceChannel {
+                            room_id,
+                            channel_id,
+                        } => Some((*room_id, *channel_id)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                if channels.is_empty() {
+                    continue;
+                }
+                let account = invalidation.account_id;
+                (account, yapps.of_channels(&state, account, &channels))
+            }
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                let Some(account) = state.event_account_id() else {
+                    continue;
+                };
+                (account, yapps.all(&state, account))
+            }
             Err(broadcast::error::RecvError::Closed) => return,
         };
-        let channels: Vec<(hub_core::ids::RoomId, hub_core::ids::RoomChannelId)> = invalidation
-            .scopes
-            .as_ref()
-            .iter()
-            .filter_map(|scope| match scope {
-                hub_app::StateInvalidationScope::SpaceChannel {
-                    room_id,
-                    channel_id,
-                } => Some((*room_id, *channel_id)),
-                _ => None,
-            })
-            .collect();
-        if channels.is_empty() {
-            continue;
-        }
-        let Ok(records) = state
-            .app()
-            .store()
-            .webxdc_state()
-            .instances(invalidation.account_id)
-        else {
-            continue;
-        };
-        for record in records {
-            let place = match record.place {
-                WebxdcPlace::Channel {
-                    room_id,
-                    channel_id,
-                    ..
-                }
-                | WebxdcPlace::AppRoom {
-                    room_id,
-                    channel_id,
-                    ..
-                } => (room_id, channel_id),
-                WebxdcPlace::Dm { .. } => continue,
-            };
-            if channels.contains(&place)
-                && let Err(error) = state
-                    .webxdc_channel_sync(invalidation.account_id, &record.instance_hex())
-                    .await
-            {
+        for instance in due {
+            if let Err(error) = state.webxdc_channel_sync(account, &instance).await {
                 tracing::debug!(%error, "headless Yapp channel re-sync failed");
             }
         }
+    }
+}
+
+/// The account's channel Yapps by their channel, read from the store again only when one was
+/// added or deleted: an ordinary message costs a look-up, however many Yapps the account holds.
+#[derive(Default)]
+struct ChannelYapps {
+    read_at: Option<(hub_core::ids::AccountId, u64)>,
+    by_channel: std::collections::BTreeMap<
+        (hub_core::ids::RoomId, hub_core::ids::RoomChannelId),
+        Vec<String>,
+    >,
+    /// How many times the instances were read.
+    #[cfg(test)]
+    reads: usize,
+}
+
+impl ChannelYapps {
+    fn refresh(&mut self, state: &DesktopState, account: hub_core::ids::AccountId) {
+        let webxdc = state.app().store().webxdc_state();
+        // The revision is read first: a Yapp added meanwhile only causes one more read.
+        let Ok(revision) = webxdc.instances_revision(account) else {
+            return;
+        };
+        if self.read_at == Some((account, revision)) {
+            return;
+        }
+        let Ok(records) = webxdc.instances(account) else {
+            return;
+        };
+        #[cfg(test)]
+        {
+            self.reads += 1;
+        }
+        self.by_channel.clear();
+        for record in records {
+            if let WebxdcPlace::Channel {
+                room_id,
+                channel_id,
+                ..
+            }
+            | WebxdcPlace::AppRoom {
+                room_id,
+                channel_id,
+                ..
+            } = record.place
+            {
+                self.by_channel
+                    .entry((room_id, channel_id))
+                    .or_default()
+                    .push(record.instance_hex());
+            }
+        }
+        self.read_at = Some((account, revision));
+    }
+
+    fn of_channels(
+        &mut self,
+        state: &DesktopState,
+        account: hub_core::ids::AccountId,
+        channels: &[(hub_core::ids::RoomId, hub_core::ids::RoomChannelId)],
+    ) -> Vec<String> {
+        self.refresh(state, account);
+        channels
+            .iter()
+            .filter_map(|channel| self.by_channel.get(channel))
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    fn all(&mut self, state: &DesktopState, account: hub_core::ids::AccountId) -> Vec<String> {
+        self.refresh(state, account);
+        self.by_channel.values().flatten().cloned().collect()
     }
 }
 
@@ -2010,6 +2069,88 @@ fn yapp_place(record: &hub_store::WebxdcInstance) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The instances are read once and again only after one was added or deleted; a message in a
+    /// channel without a Yapp reads none.
+    #[test]
+    fn ordinary_chat_reads_no_yapp_instances() {
+        use hub_core::ids::{
+            AccountId, CiphertextBlobHash, ContentId, RoomChannelId, RoomId, RoomOperationId,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let account = AccountId::from_bytes([1; 32]);
+        let room_id = RoomId::from_bytes([2; 32]);
+        let key = hub_crypto::WebxdcStorageKey::for_device(
+            &hub_crypto::DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap(),
+        );
+        let channel = |n: u8| RoomChannelId::from_bytes([n; 32]);
+        let add = |n: u8| {
+            let salt = [n; 32];
+            let record = hub_store::WebxdcInstance {
+                account,
+                instance: hub_core::webxdc::channel_instance_id(
+                    room_id,
+                    channel(n),
+                    account,
+                    &salt,
+                ),
+                created_by: account,
+                place: WebxdcPlace::Channel {
+                    room_id,
+                    channel_id: channel(n),
+                    create_operation_id: RoomOperationId::from_bytes([n; 32]),
+                    bundle_origin: RoomOperationId::from_bytes([9; 32]),
+                },
+                salt,
+                manifest_name: "App".to_owned(),
+                icon_hash: None,
+                bundle_hash: [5; 32],
+                bundle: hub_store::WebxdcBundleRef {
+                    content_id: ContentId::from_bytes([6; 32]),
+                    ciphertext_blob_hash: CiphertextBlobHash::from_bytes([7; 32]),
+                    ciphertext_bytes: 2,
+                    plaintext_bytes: 1,
+                    file_name: "app.xdc".to_owned(),
+                    media_type: "application/x-webxdc".to_owned(),
+                },
+                next_sequence: 1,
+                next_serial: 1,
+                dropped_updates: 0,
+                last_seen_serial: 0,
+                created_at_ms: 1,
+                mode: Default::default(),
+            };
+            let webxdc = state.app().store().webxdc_state();
+            assert!(webxdc.insert_instance(&key, &record).unwrap());
+            record
+        };
+        let first = add(1);
+        let mut yapps = ChannelYapps::default();
+        for _ in 0..3 {
+            assert!(
+                yapps
+                    .of_channels(&state, account, &[(room_id, channel(40))])
+                    .is_empty()
+            );
+        }
+        assert_eq!(yapps.reads, 1);
+        assert_eq!(
+            yapps.of_channels(&state, account, &[(room_id, channel(1))]),
+            [first.instance_hex()]
+        );
+        assert_eq!(yapps.reads, 1);
+        let second = add(2);
+        assert_eq!(
+            yapps.of_channels(&state, account, &[(room_id, channel(2))]),
+            [second.instance_hex()]
+        );
+        assert_eq!(yapps.all(&state, account).len(), 2);
+        let webxdc = state.app().store().webxdc_state();
+        assert!(webxdc.forget_instance(account, &first.instance).unwrap());
+        assert_eq!(yapps.all(&state, account), [second.instance_hex()]);
+        assert_eq!(yapps.reads, 3);
+    }
 
     #[tokio::test]
     async fn close_during_worker_network_start_releases_the_bot_store() {

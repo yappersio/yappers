@@ -2,9 +2,17 @@
 //! attachment message in the app room, then pin the same bundle in the next epoch with a carry
 //! naming that message. Every member then starts the new epoch from the same bytes.
 
-use hub_core::ids::{RoomChannelId, RoomId};
+use hub_core::ids::{RoomChannelId, RoomId, RoomOperationId};
 
 use super::{DesktopState, DesktopStateError};
+
+/// The pin a compaction's state was exported under. Its operation id names one bundle in one
+/// epoch, so nothing else has to be compared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CompactionBasis(pub(crate) RoomOperationId);
+
+/// The refusal of a compaction whose app room was upgraded, reset or compacted meanwhile.
+const STALE: DesktopStateError = DesktopStateError::Webxdc("webxdc_compact_stale");
 
 impl DesktopState {
     /// [`Self::webxdc_compact_room`] for the Space and channel ids as the UI and the swarm
@@ -18,17 +26,25 @@ impl DesktopState {
     ) -> Result<String, DesktopStateError> {
         let room_id = super::scoped_spaces::parse_scoped_room_id(space_id)?;
         let channel_id = super::scoped_spaces::parse_scoped_channel_id(channel_id)?;
-        self.webxdc_compact_room(room_id, channel_id, state).await
+        let basis = self
+            .webxdc_pin_operation(room_id, channel_id)?
+            .map(CompactionBasis)
+            .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
+        self.webxdc_compact_room(room_id, channel_id, basis, state)
+            .await
     }
 
     /// Compacts the app room `channel_id` of `room_id` to `state`, the bytes the app's
     /// `exportState()` returned. Refused before anything is published without `install_app`,
     /// without a current pin, in a mode this build does not run, or for a state over the carry
-    /// cap. Returns the new pin's id.
+    /// cap. The state belongs to the pin `basis` it was exported under: once another one is
+    /// current, before the state is published or before the new pin is signed, the compaction is
+    /// refused as `webxdc_compact_stale`. Returns the new pin's id.
     pub(crate) async fn webxdc_compact_room(
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
+        basis: CompactionBasis,
         state: Vec<u8>,
     ) -> Result<String, DesktopStateError> {
         let scoped = self.app.scoped_rooms();
@@ -49,6 +65,9 @@ impl DesktopState {
             .channel_app_pin(room_id, channel_id)
             .map_err(super::scoped_spaces::map_scoped_room_error)?
             .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
+        if pin.pin_operation_id != basis.0 {
+            return Err(STALE);
+        }
         // Only a room this build runs has a state it exported.
         if !pin.mode.is_supported() {
             return Err(DesktopStateError::Webxdc("webxdc_needs_newer_app"));
@@ -79,7 +98,13 @@ impl DesktopState {
                 message: super::scoped_spaces::parse_scoped_operation_id(&published.operation_id)?,
                 ..carry
             }),
+            replaces: Some(basis.0),
         };
+        #[cfg(test)]
+        if let Some(gate) = test_gate() {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
@@ -99,11 +124,32 @@ impl DesktopState {
                     hub_core::time::unix_now_ms_saturating(),
                 )
                 .map(|operation| super::encode_id(operation.as_bytes()))
-                .map_err(super::scoped_spaces::map_scoped_room_error)
+                .map_err(|error| match error {
+                    hub_app::ScopedRoomError::AppPinChanged => STALE,
+                    error => super::scoped_spaces::map_scoped_room_error(error),
+                })
         });
         device.lock();
         result
     }
+}
+
+/// Holds a test's compaction between its published state and its pin.
+#[cfg(test)]
+#[derive(Default)]
+struct BeforePin {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    static BEFORE_PIN: std::sync::Arc<BeforePin>;
+}
+
+#[cfg(test)]
+fn test_gate() -> Option<std::sync::Arc<BeforePin>> {
+    BEFORE_PIN.try_with(std::sync::Arc::clone).ok()
 }
 
 #[cfg(test)]
@@ -172,6 +218,112 @@ mod tests {
             .expect("the room still runs its app");
         assert_eq!(epoch, 2);
         assert_eq!(held, vec![carried.to_owned()]);
+    }
+
+    /// An app room running `bundle`, set by the one account of `state`.
+    async fn app_room(state: &DesktopState) -> (RoomId, RoomChannelId, String, String) {
+        let space = serde_json::to_value(
+            state
+                .scoped_create_space("Stale Space".to_owned())
+                .await
+                .unwrap(),
+        )
+        .unwrap()["spaceId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let channel = state
+            .scoped_create_app_channel(
+                space.clone(),
+                "app room".to_owned(),
+                crate::state::ScopedChannelAccessChoice::Open,
+                None,
+            )
+            .await
+            .unwrap()
+            .channel_id;
+        set_app(state, &space, &channel, b"PK the first bundle").await;
+        let (room_id, channel_id) =
+            crate::state::webxdc::parse_setup_channel(&space, &channel).unwrap();
+        (room_id, channel_id, space, channel)
+    }
+
+    async fn set_app(state: &DesktopState, space: &str, channel: &str, bundle: &[u8]) {
+        state
+            .webxdc_set_channel_app(crate::state::webxdc::ChannelAppChange {
+                room_id: space,
+                channel_id: channel,
+                file_name: "room.xdc".to_owned(),
+                bundle: bundle.to_vec(),
+                name: "Room".to_owned(),
+                icon_hash: None,
+                reset_state: false,
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The exported state belongs to one pin. An upgrade before it is published, or between its
+    /// publication and the new pin, keeps the upgraded room as it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_compaction_of_a_pin_no_longer_current_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        state.create_account().await.unwrap();
+        state.initialize_content_storage().await.unwrap();
+        let (room_id, channel_id, space, channel) = app_room(&state).await;
+        let pin = || {
+            state
+                .webxdc_pin_operation(room_id, channel_id)
+                .unwrap()
+                .unwrap()
+        };
+        let stale = |result: Result<String, DesktopStateError>| {
+            matches!(
+                result,
+                Err(DesktopStateError::Webxdc("webxdc_compact_stale"))
+            )
+        };
+
+        let exported_under = CompactionBasis(pin());
+        set_app(&state, &space, &channel, b"PK the second bundle").await;
+        let upgraded = pin();
+        assert!(stale(
+            state
+                .webxdc_compact_room(room_id, channel_id, exported_under, b"{}".to_vec())
+                .await
+        ));
+        assert_eq!(pin(), upgraded);
+
+        let gate = std::sync::Arc::new(BeforePin::default());
+        let compaction = BEFORE_PIN.scope(
+            std::sync::Arc::clone(&gate),
+            state.webxdc_compact_room(
+                room_id,
+                channel_id,
+                CompactionBasis(upgraded),
+                b"{}".to_vec(),
+            ),
+        );
+        let replace = async {
+            gate.entered.notified().await;
+            set_app(&state, &space, &channel, b"PK the third bundle").await;
+            gate.release.notify_one();
+        };
+        let (refused, ()) = tokio::join!(compaction, replace);
+        assert!(stale(refused));
+        let current = pin();
+        assert_ne!(current, upgraded);
+
+        state
+            .webxdc_compact_room(
+                room_id,
+                channel_id,
+                CompactionBasis(current),
+                b"{}".to_vec(),
+            )
+            .await
+            .expect("the current pin compacts");
     }
 
     /// A carried state over the carry cap is refused before anything is published.

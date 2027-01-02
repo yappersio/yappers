@@ -1,12 +1,12 @@
 //! The closed bridge between one Yapp and its host (note 33, S2/S3): a
-//! bounded message set, a per-instance token bucket, an ordered outbound
-//! queue that authors real updates through the store, a storage map that
-//! persists through the encrypted host row, and the local `sendToChat` and
+//! bounded message set, updates handed in order to the account's outgoing worker
+//! (`state/yapp_outgoing.rs`), a storage map that persists through the encrypted
+//! host row by one ordered writer, and the local `sendToChat` and
 //! `importFiles` requests. Nothing here reaches Tauri's command table; wry
 //! calls this closure directly.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -40,13 +40,11 @@ use crate::{
 /// under JSON escaping, and an update is capped at 16,000 bytes of payload.
 pub(crate) const MAX_BRIDGE_MESSAGE_BYTES: usize = 512 * 1024;
 pub(crate) const MAX_UPDATE_BYTES: usize = 16_000;
-const MAX_SUMMARY_BYTES: usize = 4_000;
+/// An update's description, as the store and the wire bound it.
+const MAX_SUMMARY_BYTES: usize = hub_core::webxdc::WEBXDC_MAX_SUMMARY_BYTES;
 const MAX_STORAGE_KEY_BYTES: usize = 256;
 const MAX_STORAGE_VALUE_BYTES: usize = 65_536;
 const MAX_DROPPED_LABEL_BYTES: usize = 64;
-/// The most sends one view queues while the one worker drains them, so a page
-/// that ignores its own pacing cannot grow host memory without bound.
-const MAX_QUEUED_SENDS: usize = 256;
 /// One `sendToChat` file may hold what a pasted attachment may hold.
 const MAX_CHAT_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_CHAT_TEXT_BYTES: usize = 16_000;
@@ -55,7 +53,7 @@ const MAX_CHAT_FILE_NAME_BYTES: usize = 255;
 const MAX_CHAT_DRAFTS: usize = 1;
 /// `importFiles` picks at most this many files.
 const MAX_IMPORT_FILES: usize = 8;
-/// A phone hands its picks to the view whole, from the main window: they stay small.
+/// A phone's picks pass through the main window's memory: they stay small.
 const MAX_IMPORT_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_IMPORT_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 /// A desktop streams its picks into the view in chunks (`stream_import`), never holding more
@@ -66,14 +64,15 @@ const MAX_DESKTOP_IMPORT_FILE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const MAX_DESKTOP_IMPORT_TOTAL_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 /// One streamed piece: the view turns each into a `Blob` part at once, so neither side holds
 /// the whole file.
-#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 const IMPORT_CHUNK_BYTES: usize = 512 * 1024;
+/// A phone's piece: its script fits one Android transaction (`YappIpc.INLINE_SCRIPT_CHARS`).
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const IMPORT_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_IMPORT_FILTERS: usize = 32;
 const CHAT_DRAFT_EVENT: &str = "webxdc-draft";
 /// Mobile `importFiles`: the main window shows the request, the person picks there.
 pub(crate) const IMPORT_REQUEST_EVENT: &str = "webxdc-import-request";
-/// A burst large enough for normal batch sends, then one update a second.
-const RATE_BURST: f64 = 20.0;
 /// `sendToChat` and `importFiles` are a person's actions, never a stream: a few at once, then
 /// one every two seconds, so a looping Yapp cannot bury the composer or the screen in pickers.
 const CHAT_RATE_BURST: f64 = 4.0;
@@ -94,8 +93,11 @@ const RATE_LIMITED_CODE: &str = "webxdc_rate_limited";
 /// The refusal while this Yapp's previous draft or picker is still open.
 const BUSY_CODE: &str = "webxdc_busy";
 
+/// A refused update is told at most once a second, so a page cannot flood the main window.
+const REFUSALS_TOLD_PER_SECOND: f64 = 1.0;
+
 /// HUNT-apps-2: the main window event an update the host refused to author sends, so the
-/// pane tells the user (a write past the app's pace, a conflict, a lock).
+/// pane tells the user (too many waiting, a conflict, a lock).
 pub(crate) const SEND_REFUSED_EVENT: &str = "webxdc-send-refused";
 
 /// What the pane learns of a refused update: its app and the refusal's command code.
@@ -105,7 +107,24 @@ struct SendRefused {
     instance: String,
     code: String,
 }
-const RATE_PER_SECOND: f64 = 1.0;
+
+/// Tells the pane that an accepted update of `instance` was given up.
+pub(crate) fn emit_send_refused(
+    app: &AppHandle,
+    state: &DesktopState,
+    instance: String,
+    code: &str,
+) {
+    crate::account_events::emit_account(
+        app,
+        state.event_session_id(),
+        SEND_REFUSED_EVENT,
+        SendRefused {
+            instance,
+            code: code.to_owned(),
+        },
+    );
+}
 
 /// The bridge's closed message set. An unknown kind or field is a drop.
 #[derive(Debug, Deserialize)]
@@ -130,6 +149,7 @@ enum BridgeMessage {
     Heartbeat,
     /// Yapps compaction: one piece of the page's `exportState()` (`bridge_durability`).
     ExportState {
+        id: u64,
         seq: u32,
         last: bool,
         #[serde(default)]
@@ -145,10 +165,12 @@ enum BridgeMessage {
     },
     /// Note 33, S7: the channel's `leave()`.
     RealtimeLeave,
-    /// The page's first `setUpdateListener(listener, serial)`: deliver the stored
-    /// updates after `after` (cost item, hunt 2026-11-21).
+    /// The page's `setUpdateListener(listener, serial)`: deliver the stored updates after
+    /// `after`, and every later one, to the listener `id`.
     Replay {
         after: u64,
+        #[serde(default)]
+        id: u64,
     },
     /// Standard webxdc `sendToChat`: text and/or one file, staged as this
     /// conversation's draft. A file arrives in base64 pieces of one `size`.
@@ -310,13 +332,6 @@ fn seen_update(update: &WebxdcSeenUpdate) -> SeenUpdate {
     }
 }
 
-/// One update the app asked to send, in the order the bridge accepted it.
-struct PendingSend {
-    payload: Value,
-    summary: String,
-    checkpoint: bool,
-}
-
 /// One `sendToChat` file still arriving as base64 pieces. Its text is kept
 /// until the whole file is here, so the draft lands as one piece of work.
 struct PendingChatDraft {
@@ -382,7 +397,7 @@ pub(crate) struct BridgeState {
     /// The view's renderer process is gone (crashed or killed by the system).
     pub(crate) renderer_gone: bool,
     chat_drafts: BTreeMap<String, PendingChatDraft>,
-    limiter: RateLimiter,
+    refusal_limiter: RateLimiter,
     chat_limiter: RateLimiter,
     intake_messages: RateLimiter,
     intake_bytes: RateLimiter,
@@ -405,6 +420,19 @@ impl BridgeState {
     /// The storage bytes the quota counts.
     pub(crate) fn storage_bytes(&self) -> usize {
         storage_bytes(&self.storage)
+    }
+
+    /// The bytes the map would hold with `value` under `key`: an existing key counts once.
+    /// `webxdc.js` counts the same way.
+    fn storage_bytes_with(&self, key: &str, value: &str) -> usize {
+        let replaced = self
+            .storage
+            .get(key)
+            .map_or(0, |held| key.len().saturating_add(held.len()));
+        self.storage_bytes()
+            .saturating_sub(replaced)
+            .saturating_add(key.len())
+            .saturating_add(value.len())
     }
 
     /// Whether one more message of `bytes` fits this Yapp's intake bound.
@@ -464,16 +492,17 @@ impl BridgeState {
         self.last_dropped = reason.chars().take(MAX_DROPPED_LABEL_BYTES).collect();
     }
 
-    /// A delivered update as the script `evaluate_script` runs in the app view.
-    pub(crate) fn delivery_script(update: &DeliveredUpdate) -> String {
+    /// A delivered update as the script `evaluate_script` runs in the app view, for the
+    /// page's listener `listener`.
+    pub(crate) fn delivery_script(update: &DeliveredUpdate, listener: u64) -> String {
         format!(
-            "window.__webxdcReceiveUpdate({});",
+            "window.__webxdcReceiveUpdate({}, {listener});",
             js::json_for_script(update)
         )
     }
 }
 
-/// The token bucket: `RATE_BURST` updates at once, then one a second.
+/// A token bucket.
 #[derive(Default)]
 struct RateLimiter {
     tokens: f64,
@@ -481,10 +510,6 @@ struct RateLimiter {
 }
 
 impl RateLimiter {
-    fn allow(&mut self, now: Instant) -> bool {
-        self.take(now, RATE_BURST, RATE_PER_SECOND, 1.0)
-    }
-
     /// Take `cost` tokens from a bucket of `burst` that refills at `per_second`.
     fn take(&mut self, now: Instant, burst: f64, per_second: f64, cost: f64) -> bool {
         let tokens = match self.last {
@@ -528,71 +553,112 @@ pub(crate) struct BridgeScope {
     pub(crate) app: Option<AppHandle>,
     pub(crate) bridge: Arc<Mutex<BridgeState>>,
     pub(crate) save: Arc<SaveSchedule>,
-    pub(crate) sends: Arc<SendQueue>,
     /// Note 33, S7: the view's realtime channel.
     pub(crate) realtime: Arc<RealtimeLink>,
     /// The Yapp's identity, name and conversation, for its permissions and reminders.
     pub(crate) yapp: Arc<crate::webxdc::reminders::YappFacts>,
 }
 
-/// The ordered outbound updates of one view and the one worker that drains
-/// them. A sequence is allocated only when the worker authors the update, so
-/// the store order is the page's send order.
-#[derive(Default)]
-pub(crate) struct SendQueue {
-    queue: Mutex<VecDeque<PendingSend>>,
-    running: AtomicBool,
-}
-
-impl SendQueue {
-    fn push(&self, send: PendingSend) -> Result<(), ()> {
-        let mut queue = self.queue.lock().map_err(|_| ())?;
-        if queue.len() >= MAX_QUEUED_SENDS {
-            return Err(());
-        }
-        queue.push_back(send);
-        Ok(())
-    }
-
-    fn pop(&self) -> Option<PendingSend> {
-        self.queue.lock().ok()?.pop_front()
-    }
-
-    fn is_empty(&self) -> bool {
-        self.queue
-            .lock()
-            .map(|queue| queue.is_empty())
-            .unwrap_or(true)
-    }
-
-    fn start_running(&self) -> bool {
-        !self.running.swap(true, Ordering::SeqCst)
-    }
-
-    fn stop_running(&self) -> bool {
-        self.running.store(false, Ordering::SeqCst);
-        // A push between the last `pop` and this store saw `running` true and
-        // started no worker: take the queue again if anything is waiting.
-        if self.is_empty() {
-            return false;
-        }
-        if !self.running.swap(true, Ordering::SeqCst) {
-            return true;
-        }
-        false
-    }
-}
-
-/// The one debounced save task an instance may have. `generation` marks every
-/// change, `pending` keeps a second task from spawning, and a snapshot is taken
-/// only after the debounce, so memory holds at most one copy of the map.
+/// The one writer of a view's storage row. `generation` marks every change, `pending` keeps a
+/// second debounced task from spawning, and a snapshot is taken only under `row`, so saves reach
+/// the row in order and memory holds at most one copy of the map.
 #[derive(Default)]
 pub(crate) struct SaveSchedule {
     generation: AtomicU64,
     pending: AtomicBool,
     snapshots: AtomicU64,
+    row: Mutex<SavedRow>,
+    /// Holds a debounced save between its debounce and its row in a test.
+    #[cfg(test)]
+    before_save: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
 }
 
+#[derive(Default)]
+struct SavedRow {
+    /// The last generation the row holds.
+    saved: u64,
+    /// The view is closed: nothing of it is written any more.
+    retired: bool,
+}
+
+/// What one save found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowSave {
+    /// The row holds every change made before the save.
+    Saved,
+    /// The view is closed.
+    Retired,
+}
+
+/// What a save of one view's map writes.
+#[derive(Clone)]
+pub(crate) struct StorageRow {
+    pub(crate) save: Arc<SaveSchedule>,
+    pub(crate) bridge: Arc<Mutex<BridgeState>>,
+    pub(crate) state: Arc<DesktopState>,
+    pub(crate) key: Arc<WebxdcStorageKey>,
+    pub(crate) account: AccountId,
+    pub(crate) instance: String,
+}
+
+impl StorageRow {
+    /// Writes the map as it is now, unless the row holds it already. One save at a time; none
+    /// after [`Self::close`].
+    fn write(&self) -> Result<RowSave, WebxdcHostError> {
+        let mut row = self
+            .save
+            .row
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.write_held(&mut row)
+    }
+
+    fn write_held(&self, row: &mut SavedRow) -> Result<RowSave, WebxdcHostError> {
+        if row.retired {
+            return Ok(RowSave::Retired);
+        }
+        let target = self.save.generation.load(Ordering::SeqCst);
+        if target != row.saved {
+            let snapshot = lock_bridge(&self.bridge).storage.clone();
+            self.save.snapshots.fetch_add(1, Ordering::SeqCst);
+            self.state
+                .webxdc_storage_save(self.account, &self.instance, &self.key, &snapshot)?;
+            row.saved = target;
+        }
+        Ok(RowSave::Saved)
+    }
+
+    /// The view is gone: writes its last map, trying a few times, and ends the writer, so no
+    /// save that was under way or waiting can reach the row after this returns. False when the
+    /// last map could not be written.
+    pub(crate) fn close(&self) -> bool {
+        let mut row = self
+            .save
+            .row
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut written = false;
+        for rest in CLOSE_SAVE_RESTS {
+            std::thread::sleep(rest);
+            written = self.write_held(&mut row).is_ok();
+            if written {
+                break;
+            }
+        }
+        row.retired = true;
+        written
+    }
+}
+
+/// The rests before each try of a closed view's last save.
+const CLOSE_SAVE_RESTS: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_millis(100),
+    Duration::from_millis(400),
+];
+/// The rest after a failed save, doubled for each one in a row up to the longest.
+const SAVE_RETRY: Duration = Duration::from_secs(1);
+const SAVE_RETRY_MAX: Duration = Duration::from_secs(60);
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
 /// An app that writes without pause still reaches the row at least this often.
 const SAVE_MAX_WAIT: Duration = Duration::from_secs(2);
@@ -614,14 +680,6 @@ pub(crate) fn handle(scope: &BridgeScope, request: Request<String>) {
         lock_bridge(&scope.bridge).drop_message("foreign-source");
         return;
     }
-    if scope
-        .app
-        .as_ref()
-        .is_some_and(|app| account_host::current(app).is_some_and(|state| state.app_ui_locked()))
-    {
-        lock_bridge(&scope.bridge).drop_message("locked");
-        return;
-    }
     let body = request.body();
     if body.len() > MAX_BRIDGE_MESSAGE_BYTES {
         lock_bridge(&scope.bridge).drop_message("oversize");
@@ -638,6 +696,16 @@ pub(crate) fn handle(scope: &BridgeScope, request: Request<String>) {
         lock_bridge(&scope.bridge).drop_message("no-type");
         return;
     };
+    // Under the app lock a page does nothing, but it goes on keeping its own device-local map:
+    // what its storage shows is what the next open finds.
+    if kind != "storage"
+        && scope.app.as_ref().is_some_and(|app| {
+            account_host::current(app).is_some_and(|state| state.app_ui_locked())
+        })
+    {
+        lock_bridge(&scope.bridge).drop_message("locked");
+        return;
+    }
     if !matches!(
         kind,
         "send-update"
@@ -689,13 +757,13 @@ fn has_only_fields(value: &Value, kind: &str) -> bool {
         "storage" => &["type", "op", "key", "value"],
         "heartbeat" | "realtime-join" | "realtime-leave" => &["type"],
         "realtime-send" => &["type", "data"],
-        "replay" => &["type", "after"],
+        "replay" => &["type", "after", "id"],
         "send-to-chat" => &["type", "id", "text", "name", "size", "data"],
         "import-ack" => &["type", "id", "index", "received"],
         "link-video" => &["type", "id", "command"],
         "import-files" => &["type", "id", "mimeTypes", "extensions", "multiple"],
         "host-call" => &["type", "id", "method", "params"],
-        "export-state" => &["type", "seq", "last", "data", "missing"],
+        "export-state" => &["type", "id", "seq", "last", "data", "missing"],
         "notify-schedule" => &["type", "id", "nid", "at", "title", "body"],
         "notify-cancel" => &["type", "id", "nid"],
         "notify-list" => &["type", "id"],
@@ -730,10 +798,6 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                 bridge.drop_message("chat-locked");
                 return Applied::Nothing;
             }
-            if summary.len() > MAX_SUMMARY_BYTES || summary.chars().any(char::is_control) {
-                bridge.drop_message("invalid-summary");
-                return Applied::Nothing;
-            }
             let encoded = match serde_json::to_string(&payload) {
                 Ok(encoded) => encoded,
                 Err(_) => {
@@ -741,76 +805,90 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                     return Applied::Nothing;
                 }
             };
-            if encoded.len() > MAX_UPDATE_BYTES {
+            let refused = if encoded.len() > MAX_UPDATE_BYTES {
                 bridge.drop_message("update-too-large");
-                return Applied::Nothing;
-            }
-            if !bridge.limiter.allow(now) {
-                bridge.rate_limited += 1;
-                bridge.drop_message("rate-limited");
-                return Applied::Nothing;
-            }
-            match scope.sends.push(PendingSend {
-                payload,
-                summary,
-                checkpoint,
-            }) {
-                Ok(()) => kick_send_worker(scope),
-                Err(()) => bridge.drop_message("update-queue-full"),
+                Some("webxdc_invalid_update")
+            } else {
+                let accepted =
+                    hub_app::webxdc::decode_instance_hex(&scope.instance).is_some_and(|instance| {
+                        scope.state.yapp_accept_update(
+                            scope.account,
+                            instance,
+                            &scope.key,
+                            hub_store::WebxdcAcceptedUpdate {
+                                payload: encoded,
+                                summary: one_line(&summary),
+                                checkpoint,
+                            },
+                        )
+                    });
+                if accepted {
+                    None
+                } else {
+                    bridge.drop_message("update-queue-full");
+                    Some("webxdc_too_fast")
+                }
+            };
+            if let Some(code) = refused
+                && bridge
+                    .refusal_limiter
+                    .take(now, 1.0, REFUSALS_TOLD_PER_SECOND, 1.0)
+                && let Some(app) = scope.app.as_ref()
+            {
+                emit_send_refused(app, &scope.state, scope.instance.clone(), code);
             }
             Applied::Nothing
         }
         BridgeMessage::Storage { op, key, value } => {
-            if key.len() > MAX_STORAGE_KEY_BYTES {
-                bridge.drop_message("invalid-key");
-                return Applied::Nothing;
-            }
-            if value.len() > MAX_STORAGE_VALUE_BYTES {
-                bridge.drop_message("invalid-value");
-                return Applied::Nothing;
-            }
-            match op {
+            let refused = match op {
                 StorageOperation::Set => {
-                    if key.is_empty() {
-                        bridge.drop_message("invalid-key");
-                        return Applied::Nothing;
+                    if key.len() > MAX_STORAGE_KEY_BYTES {
+                        Some("invalid-key")
+                    } else if value.len() > MAX_STORAGE_VALUE_BYTES {
+                        Some("invalid-value")
+                    } else if bridge.storage_bytes_with(&key, &value) as u64
+                        > scope.state.yapp_storage_quota(&scope.bundle_hash)
+                    {
+                        Some("storage-quota")
+                    } else {
+                        bridge.storage.insert(key.clone(), value);
+                        None
                     }
-                    let replaced = bridge.storage.get(&key).map_or(0, String::len);
-                    let next = bridge
-                        .storage_bytes()
-                        .saturating_sub(replaced)
-                        .saturating_add(key.len())
-                        .saturating_add(value.len());
-                    if next as u64 > scope.state.yapp_storage_quota(&scope.bundle_hash) {
-                        bridge.drop_message("storage-quota");
-                        return Applied::Nothing;
-                    }
-                    bridge.storage.insert(key, value);
                 }
-                StorageOperation::Delete => {
-                    if !value.is_empty() {
-                        bridge.drop_message("invalid-storage-operation");
-                        return Applied::Nothing;
-                    }
+                StorageOperation::Delete if value.is_empty() => {
                     bridge.storage.remove(&key);
+                    None
                 }
-                StorageOperation::Clear => {
-                    if !key.is_empty() || !value.is_empty() {
-                        bridge.drop_message("invalid-storage-operation");
-                        return Applied::Nothing;
-                    }
+                StorageOperation::Clear if key.is_empty() && value.is_empty() => {
                     bridge.storage.clear();
+                    None
                 }
+                StorageOperation::Delete | StorageOperation::Clear => {
+                    Some("invalid-storage-operation")
+                }
+            };
+            let Some(reason) = refused else {
+                return Applied::Storage;
+            };
+            bridge.drop_message(reason);
+            // The page shows a write as saved the moment it makes it: put back what is kept.
+            if key.len() <= MAX_STORAGE_KEY_BYTES
+                && let Some(app) = scope.app.as_ref()
+            {
+                let script = storage_kept_script(&key, bridge.storage.get(&key));
+                drop(bridge);
+                answer_view(app, &scope.instance, script);
             }
-            Applied::Storage
+            Applied::Nothing
         }
         BridgeMessage::ExportState {
+            id,
             seq,
             last,
             data,
             missing,
         } => {
-            super::bridge_durability::piece(&scope.instance, seq, last, &data, missing);
+            super::bridge_durability::piece(&scope.instance, id, seq, last, &data, missing);
             Applied::Nothing
         }
         BridgeMessage::Heartbeat => {
@@ -866,7 +944,7 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
             scope.realtime.leave();
             Applied::Nothing
         }
-        BridgeMessage::Replay { after } => {
+        BridgeMessage::Replay { after, id } => {
             drop(bridge);
             if let Some(app) = scope.app.as_ref() {
                 crate::webxdc::replay_open_view(
@@ -875,6 +953,7 @@ fn apply(scope: &BridgeScope, message: BridgeMessage, now: Instant) -> Applied {
                     scope.account,
                     &scope.instance,
                     after,
+                    id,
                 );
             }
             Applied::Nothing
@@ -1332,99 +1411,56 @@ fn shown(scope: &BridgeScope) -> bool {
     )
 }
 
-/// Start the one send worker if it is not running. The worker authors updates
-/// through the store in queue order; the store's notice makes the open view
-/// receive its own update on the same path as a peer's.
-fn kick_send_worker(scope: &BridgeScope) {
-    if !scope.sends.start_running() {
-        return;
+/// An update's description as one line of plain text: a run of control characters or line
+/// breaks is one space, and what is past the bound is cut.
+fn one_line(summary: &str) -> String {
+    let mut line = String::with_capacity(summary.len().min(MAX_SUMMARY_BYTES));
+    let mut gap = false;
+    for character in summary.chars() {
+        if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
+            gap = true;
+            continue;
+        }
+        let space = usize::from(gap && !line.is_empty());
+        if line.len() + space + character.len_utf8() > MAX_SUMMARY_BYTES {
+            break;
+        }
+        if space == 1 {
+            line.push(' ');
+        }
+        gap = false;
+        line.push(character);
     }
-    let sends = Arc::clone(&scope.sends);
-    let state = Arc::clone(&scope.state);
-    let instance = scope.instance.clone();
-    let key = Arc::clone(&scope.key);
-    let app = scope.app.clone();
-    let event_app = scope.app.clone();
-    let bridge = Arc::clone(&scope.bridge);
-    let task = async move {
-        loop {
-            let Some(send) = sends.pop() else {
-                if !sends.stop_running() {
-                    return;
-                }
-                continue;
-            };
-            let payload = match serde_json::to_string(&send.payload) {
-                Ok(payload) => payload,
-                Err(_) => continue,
-            };
-            if let Err(error) = state
-                .webxdc_send_update(
-                    instance.clone(),
-                    &key,
-                    payload,
-                    send.summary,
-                    send.checkpoint,
-                )
-                .await
-            {
-                tracing::warn!(?error, "mini app update could not be sent");
-                let code = crate::command_error::CommandError::from(error)
-                    .code()
-                    .to_owned();
-                lock_bridge(&bridge).drop_message(&code);
-                if let Some(event_app) = &event_app {
-                    crate::account_events::emit_account(
-                        event_app,
-                        state.event_session_id(),
-                        SEND_REFUSED_EVENT,
-                        SendRefused {
-                            instance: instance.clone(),
-                            code,
-                        },
-                    );
-                }
-            }
-        }
-    };
-    match app.as_ref().and_then(account_host::current_runtime) {
-        Some(runtime) => runtime.spawn("webxdc-update-send", task),
-        #[cfg(test)]
-        None => {
-            // The pure unit tests may run without a runtime; the queue stays
-            // for a later worker rather than panicking the test thread.
-            if tokio::runtime::Handle::try_current().is_ok() {
-                tokio::spawn(task);
-            } else {
-                scope.sends.stop_running();
-            }
-        }
-        #[cfg(not(test))]
-        None => {
-            drop(task);
-            scope.sends.stop_running();
-        }
-    }
+    line
+}
+
+/// The script that puts `key` back to what the host keeps of it.
+fn storage_kept_script(key: &str, kept: Option<&String>) -> String {
+    format!(
+        "window.__webxdcStorageKept && window.__webxdcStorageKept({}, {});",
+        js::json_for_script(&key),
+        js::json_for_script(&kept)
+    )
 }
 
 /// Debounce the encrypted row. Every change bumps a generation; only the first
-/// change spawns the instance's one worker, which waits for 250 ms of quiet,
-/// snapshots the map then, and saves it. A change during the debounce resets
-/// the wait; a change during the save loops once more.
+/// change spawns the view's one worker, which waits for 250 ms of quiet and
+/// saves the map as it is then. A change during the debounce resets the wait; a
+/// change during the save loops once more, and so does a failed save, after a rest.
 fn schedule_save(scope: &BridgeScope) {
     scope.save.generation.fetch_add(1, Ordering::SeqCst);
     if scope.save.pending.swap(true, Ordering::SeqCst) {
         return;
     }
-    let save = Arc::clone(&scope.save);
-    let bridge = Arc::clone(&scope.bridge);
-    let state = Arc::clone(&scope.state);
-    let key = Arc::clone(&scope.key);
-    let account = scope.account;
-    let instance = scope.instance.clone();
-    let task = async move {
-        save_worker(&save, &bridge, state, key, account, instance).await;
+    let row = StorageRow {
+        save: Arc::clone(&scope.save),
+        bridge: Arc::clone(&scope.bridge),
+        state: Arc::clone(&scope.state),
+        key: Arc::clone(&scope.key),
+        account: scope.account,
+        instance: scope.instance.clone(),
     };
+    let task = save_worker(row);
     // An account task: it starts through the account's runtime, so an account
     // switch aborts it and the drain never waits on its `DesktopState` handle.
     match scope.app.as_ref().and_then(account_host::current_runtime) {
@@ -1443,16 +1479,10 @@ fn schedule_save(scope: &BridgeScope) {
     }
 }
 
-/// The one save task. `saved` is the last generation that reached the row.
-async fn save_worker(
-    save: &SaveSchedule,
-    bridge: &Mutex<BridgeState>,
-    state: Arc<DesktopState>,
-    key: Arc<WebxdcStorageKey>,
-    account: AccountId,
-    instance: String,
-) {
-    let mut saved = 0_u64;
+/// The one debounced save task of a view.
+async fn save_worker(row: StorageRow) {
+    let save = Arc::clone(&row.save);
+    let mut failures = 0_u32;
     loop {
         // Debounce: sleep until 250 ms pass with no newer generation, but never
         // longer than `SAVE_MAX_WAIT`, so constant writes cannot starve the row.
@@ -1461,44 +1491,51 @@ async fn save_worker(
         loop {
             tokio::time::sleep(SAVE_DEBOUNCE).await;
             let current = save.generation.load(Ordering::SeqCst);
-            if current != target && started.elapsed() < SAVE_MAX_WAIT {
-                target = current;
-                continue;
+            if current == target || started.elapsed() >= SAVE_MAX_WAIT {
+                break;
             }
             target = current;
-            break;
         }
-        if target == saved {
-            save.pending.store(false, Ordering::SeqCst);
-            if save.generation.load(Ordering::SeqCst) == saved {
-                return;
+        #[cfg(test)]
+        {
+            let gate = save
+                .before_save
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some(gate) = gate {
+                gate.acquire()
+                    .await
+                    .expect("the save gate is open")
+                    .forget();
             }
-            // A change raced with the release; continue with this worker
-            // unless another one has already taken over.
-            if save
-                .pending
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                .is_err()
-            {
-                return;
+        }
+        let write = row.clone();
+        match tokio::task::spawn_blocking(move || write.write()).await {
+            Ok(Ok(RowSave::Retired)) => return,
+            Ok(Ok(RowSave::Saved)) => failures = 0,
+            Ok(Err(_)) | Err(_) => {
+                tracing::warn!("mini app storage could not be saved yet");
+                let rest = SAVE_RETRY
+                    .saturating_mul(1 << failures.min(6))
+                    .min(SAVE_RETRY_MAX);
+                failures = failures.saturating_add(1);
+                tokio::time::sleep(rest).await;
+                continue;
             }
-            continue;
         }
-        // Snapshot only now, after the debounce, and only for the latest
-        // generation, so a burst holds one map copy rather than one per message.
-        let snapshot = lock_bridge(bridge).storage.clone();
-        save.snapshots.fetch_add(1, Ordering::SeqCst);
-        let save_state = Arc::clone(&state);
-        let save_key = Arc::clone(&key);
-        let save_instance = instance.clone();
-        let saved_row = tokio::task::spawn_blocking(move || {
-            save_state.webxdc_storage_save(account, &save_instance, &save_key, &snapshot)
-        })
-        .await;
-        if !matches!(saved_row, Ok(Ok(()))) {
-            tracing::warn!("mini app storage could not be saved");
+        // A change after the release starts a worker of its own; one before it is seen here.
+        save.pending.store(false, Ordering::SeqCst);
+        let saved = save
+            .row
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .saved;
+        if save.generation.load(Ordering::SeqCst) == saved
+            || save.pending.swap(true, Ordering::SeqCst)
+        {
+            return;
         }
-        saved = target;
     }
 }
 
@@ -1551,30 +1588,16 @@ fn chat_answer_script(id: &str, error: Option<&str>) -> String {
     format!("window.__webxdcSendToChatResult && window.__webxdcSendToChatResult({id}, {error});")
 }
 
-/// The files a person picked for `importFiles` (an empty list when they cancelled), or the
-/// refusal the app's promise rejects with.
-pub(crate) type ImportAnswer<'a> = Result<&'a [(String, Vec<u8>)], &'a str>;
-
-pub(crate) fn import_answer_script(id: &str, answer: ImportAnswer<'_>) -> String {
-    let (files, error) = match answer {
-        Ok(files) => (
-            files
-                .iter()
-                .map(|(name, bytes)| {
-                    serde_json::json!({
-                        "name": name,
-                        "data": BASE64.encode(bytes),
-                    })
-                })
-                .collect::<Vec<Value>>(),
-            "null".to_owned(),
-        ),
-        Err(code) => (Vec::new(), js::json_for_script(&code.to_owned())),
-    };
+/// An `importFiles` answer without files: the person cancelled (an empty list), or the refusal the
+/// app's promise rejects with. Picked files are streamed ([`deliver_import`]).
+pub(crate) fn import_answer_script(id: &str, answer: Result<(), &str>) -> String {
+    let error = answer.err().map_or_else(
+        || "null".to_owned(),
+        |code| js::json_for_script(&code.to_owned()),
+    );
     format!(
-        "window.__webxdcImportFilesResult && window.__webxdcImportFilesResult({}, {}, {error});",
-        js::json_for_script(&id.to_owned()),
-        js::json_for_script(&files)
+        "window.__webxdcImportFilesResult && window.__webxdcImportFilesResult({}, {error});",
+        js::json_for_script(&id.to_owned())
     )
 }
 
@@ -1656,7 +1679,7 @@ fn answer_chat(scope: &BridgeScope, id: &str, error: Option<&str>) {
     }
 }
 
-fn answer_import(scope: &BridgeScope, id: &str, answer: ImportAnswer<'_>) {
+fn answer_import(scope: &BridgeScope, id: &str, answer: Result<(), &str>) {
     if let Some(app) = scope.app.as_ref() {
         answer_view(app, &scope.instance, import_answer_script(id, answer));
     }
@@ -1811,49 +1834,83 @@ fn start_import(
         if !lock_bridge(&bridge).start_delivery(&id) {
             return;
         }
-        let delivery = async {
-            match picked {
-                Ok(files) if !files.is_empty() => {
-                    stream_import(&app, &instance, &id, &files, &bridge).await
-                }
-                // A cancelled pick is an empty list; a refusal rejects the app's promise.
-                Ok(_) => {
-                    answer_now(&app, instance.clone(), import_answer_script(&id, Ok(&[]))).await
-                }
-                Err(code) => {
-                    answer_now(&app, instance.clone(), import_answer_script(&id, Err(code))).await
-                }
-            }
-        };
-        if tokio::time::timeout(Duration::from_secs(600), delivery)
-            .await
-            .is_err()
-        {
-            let _ = tokio::time::timeout(
-                Duration::from_secs(5),
-                answer_now(
-                    &app,
-                    instance,
-                    import_end_script(&id, Some("webxdc_import_failed")),
-                ),
-            )
-            .await;
-        }
+        deliver_import(&app, &instance, &id, picked, &bridge).await;
         lock_bridge(&bridge).take_import(&id);
     });
+}
+
+/// Hands the open view what was picked for its request `id`: the files in pieces, an empty list
+/// for a cancelled pick, or a refusal.
+pub(crate) async fn deliver_import(
+    app: &AppHandle,
+    instance: &str,
+    id: &str,
+    picked: Result<Vec<PickedFile>, &'static str>,
+    bridge: &Mutex<BridgeState>,
+) {
+    let delivery = async {
+        match picked {
+            Ok(files) if !files.is_empty() => {
+                stream_import(app, instance, id, &files, bridge).await;
+            }
+            // A cancelled pick is an empty list; a refusal rejects the app's promise.
+            Ok(_) => {
+                answer_now(app, instance.to_owned(), import_answer_script(id, Ok(()))).await;
+            }
+            Err(code) => {
+                answer_now(
+                    app,
+                    instance.to_owned(),
+                    import_answer_script(id, Err(code)),
+                )
+                .await;
+            }
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(600), delivery)
+        .await
+        .is_err()
+    {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(5),
+            answer_now(
+                app,
+                instance.to_owned(),
+                import_end_script(id, Some("webxdc_import_failed")),
+            ),
+        )
+        .await;
+    }
 }
 
 async fn answer_now(app: &AppHandle, instance: String, script: String) {
     let _ = crate::webxdc::runner::evaluate_in_view(app, instance, script).await;
 }
 
-/// One desktop pick: its name, its file and the size it had when it was checked.
-#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+/// One pick: its name, its bytes and the size it had when it was checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PickedFile {
     pub(crate) name: String,
-    pub(crate) path: std::path::PathBuf,
+    pub(crate) source: PickedSource,
     pub(crate) size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PickedSource {
+    /// A desktop pick, read from its file piece by piece.
+    #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+    Path(std::path::PathBuf),
+    /// A phone's pick, as the main window read it.
+    Bytes(Vec<u8>),
+}
+
+impl PickedSource {
+    async fn open(&self) -> std::io::Result<Box<dyn tokio::io::AsyncRead + Send + Unpin + '_>> {
+        Ok(match self {
+            Self::Path(path) => Box::new(tokio::fs::File::open(path).await?),
+            Self::Bytes(bytes) => Box::new(bytes.as_slice()),
+        })
+    }
 }
 
 /// The script that starts a streamed answer: the files' names and sizes.
@@ -1894,7 +1951,6 @@ pub(crate) fn import_end_script(id: &str, error: Option<&str>) -> String {
 /// last: memory stays one chunk whatever the files weigh. A file that changed size since it was
 /// checked, or a read that fails, ends the answer with a refusal; a view that went away ends it
 /// quietly.
-#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
 async fn stream_import(
     app: &AppHandle,
     instance: &str,
@@ -1912,7 +1968,7 @@ async fn stream_import(
     }
     let mut buffer = vec![0_u8; IMPORT_CHUNK_BYTES];
     for (index, file) in files.iter().enumerate() {
-        let Ok(mut reader) = tokio::fs::File::open(&file.path).await else {
+        let Ok(mut reader) = file.source.open().await else {
             let _ = evaluate(import_end_script(id, Some("webxdc_import_failed"))).await;
             return;
         };
@@ -1962,7 +2018,7 @@ async fn stream_import(
 /// The files a person picked on a phone, checked against the same bounds as the desktop picker.
 pub(crate) fn checked_import(
     files: Vec<(String, Vec<u8>)>,
-) -> Result<Vec<(String, Vec<u8>)>, &'static str> {
+) -> Result<Vec<PickedFile>, &'static str> {
     if files.len() > MAX_IMPORT_FILES {
         return Err("webxdc_import_too_many");
     }
@@ -1983,7 +2039,14 @@ pub(crate) fn checked_import(
             return Err("webxdc_import_too_large");
         }
     }
-    Ok(files)
+    Ok(files
+        .into_iter()
+        .map(|(name, bytes)| PickedFile {
+            name,
+            size: bytes.len() as u64,
+            source: PickedSource::Bytes(bytes),
+        })
+        .collect())
 }
 
 /// The native pickers filter by extension. The app's explicit extensions come
@@ -2085,7 +2148,7 @@ fn check_import_paths(
         }
         picked.push(PickedFile {
             name,
-            path: path.clone(),
+            source: PickedSource::Path(path.clone()),
             size: metadata.len(),
         });
     }
@@ -2194,7 +2257,6 @@ mod tests {
             app: None,
             bridge,
             save: Arc::new(SaveSchedule::default()),
-            sends: Arc::new(SendQueue::default()),
             realtime: Arc::new(RealtimeLink::default()),
             yapp: Arc::new(crate::webxdc::reminders::YappFacts {
                 identity: TEST_IDENTITY.to_owned(),
@@ -2423,22 +2485,28 @@ mod tests {
     fn export_state_pieces_reach_the_compaction_wait_through_the_bridge() {
         let bridge = bridge();
         let (scope, _directory) = scope(Arc::clone(&bridge), true);
-        let mut receiver = super::super::bridge_durability::begin(&scope.instance);
+        let (id, mut receiver) = super::super::bridge_durability::begin(&scope.instance);
         handle(
             &scope,
-            page_message(r#"{"type":"export-state","seq":0,"last":false,"data":"{\"a\":"}"#),
+            page_message(&format!(
+                r#"{{"type":"export-state","id":{id},"seq":0,"last":false,"data":"{{\"a\":"}}"#
+            )),
         );
         handle(
             &scope,
-            page_message(r#"{"type":"export-state","seq":1,"last":true,"data":"1}"}"#),
+            page_message(&format!(
+                r#"{{"type":"export-state","id":{id},"seq":1,"last":true,"data":"1}}"}}"#
+            )),
         );
         assert_eq!(receiver.try_recv().unwrap(), Ok(b"{\"a\":1}".to_vec()));
         assert_eq!(lock_bridge(&bridge).dropped, 0);
 
-        let mut receiver = super::super::bridge_durability::begin(&scope.instance);
+        let (id, mut receiver) = super::super::bridge_durability::begin(&scope.instance);
         handle(
             &scope,
-            page_message(r#"{"type":"export-state","seq":0,"last":true,"data":"","missing":true}"#),
+            page_message(&format!(
+                r#"{{"type":"export-state","id":{id},"seq":0,"last":true,"data":"","missing":true}}"#
+            )),
         );
         assert_eq!(
             receiver.try_recv().unwrap(),
@@ -2447,7 +2515,9 @@ mod tests {
 
         handle(
             &scope,
-            page_message(r#"{"type":"export-state","seq":0,"last":true,"data":"","extra":1}"#),
+            page_message(&format!(
+                r#"{{"type":"export-state","id":{id},"seq":0,"last":true,"data":"","extra":1}}"#
+            )),
         );
         assert_eq!(lock_bridge(&bridge).last_dropped, "unknown-field");
     }
@@ -2853,28 +2923,189 @@ mod tests {
         );
     }
 
+    /// What the page's API accepted is the host's at once: a whole burst is kept in order when
+    /// its page closes right after, whatever its pace.
     #[test]
-    fn the_rate_limit_is_a_burst_then_one_a_second() {
-        let bridge = bridge();
-        let (scope, _directory) = scope(Arc::clone(&bridge), true);
-        let start = Instant::now();
-        for index in 0..RATE_BURST as usize {
-            apply_at(&scope, update(&format!(r#"{{"n":{index}}}"#)), start);
+    fn a_burst_past_the_pace_outlives_its_page_in_order() {
+        let (scope, _directory) = scope(bridge(), true);
+        let now = Instant::now();
+        for index in 0..21 {
+            apply_at(&scope, update(&format!(r#"{{"n":{index}}}"#)), now);
         }
-        assert_eq!(
-            lock_bridge(&bridge).messages,
-            RATE_BURST as u64,
-            "the bucket accepts the burst"
-        );
-        apply_at(&scope, update(r#"{"n":21}"#), start);
-        assert_eq!(lock_bridge(&bridge).rate_limited, 1);
-        assert_eq!(lock_bridge(&bridge).last_dropped, "rate-limited");
         apply_at(
             &scope,
-            update(r#"{"n":22}"#),
-            start + Duration::from_secs(1),
+            BridgeMessage::SendUpdate {
+                payload: serde_json::json!({"n": 21}),
+                summary: String::new(),
+                checkpoint: true,
+            },
+            now,
         );
-        assert_eq!(lock_bridge(&bridge).rate_limited, 1);
+        assert_eq!(lock_bridge(&scope.bridge).dropped, 0);
+        // The page is gone; only the account's state and its store are left.
+        scope.state.yapp_store_accepted().unwrap();
+        let instance = hub_app::webxdc::decode_instance_hex(&scope.instance).unwrap();
+        let store = scope.state.store_for_test();
+        for index in 0..=21 {
+            let waiting = store
+                .webxdc_state()
+                .next_accepted_update(&scope.key, scope.account, &instance)
+                .unwrap()
+                .expect("every accepted update waits");
+            assert_eq!(waiting.update.payload, format!(r#"{{"n":{index}}}"#));
+            assert_eq!(waiting.update.checkpoint, index == 21);
+            store
+                .webxdc_state()
+                .remove_accepted_update(scope.account, &instance, waiting.seq)
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn a_description_becomes_one_line_and_never_costs_the_update() {
+        assert_eq!(one_line("two\nlines\tand\r\nmore"), "two lines and more");
+        assert_eq!(one_line("\n lead"), " lead");
+        assert_eq!(one_line("a\u{2028}b\u{85}c\u{0}"), "a b c");
+        assert_eq!(one_line(&"\u{20ac}".repeat(2_000)).len(), 3_999);
+        let (scope, _directory) = scope(bridge(), true);
+        apply_at(
+            &scope,
+            BridgeMessage::SendUpdate {
+                payload: serde_json::json!({"n": 1}),
+                summary: "moved\nthe \u{7}queen".to_owned(),
+                checkpoint: false,
+            },
+            Instant::now(),
+        );
+        scope.state.yapp_store_accepted().unwrap();
+        let instance = hub_app::webxdc::decode_instance_hex(&scope.instance).unwrap();
+        let waiting = scope
+            .state
+            .store_for_test()
+            .webxdc_state()
+            .next_accepted_update(&scope.key, scope.account, &instance)
+            .unwrap()
+            .expect("the update is kept");
+        assert_eq!(waiting.update.summary, "moved the  queen");
+    }
+
+    fn set(key: &str, value: &str) -> BridgeMessage {
+        BridgeMessage::Storage {
+            op: StorageOperation::Set,
+            key: key.to_owned(),
+            value: value.to_owned(),
+        }
+    }
+
+    fn storage_row(scope: &BridgeScope) -> StorageRow {
+        StorageRow {
+            save: Arc::clone(&scope.save),
+            bridge: Arc::clone(&scope.bridge),
+            state: Arc::clone(&scope.state),
+            key: Arc::clone(&scope.key),
+            account: scope.account,
+            instance: scope.instance.clone(),
+        }
+    }
+
+    fn stored(scope: &BridgeScope) -> Option<BTreeMap<String, String>> {
+        scope
+            .state
+            .webxdc_storage_local_for_test(scope.account, &scope.instance, &scope.key)
+            .unwrap()
+    }
+
+    /// The writer of a closed view is ended: a save that waited behind its debounce writes
+    /// nothing after the data was deleted, nor over what a newer view wrote.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_save_of_a_closed_view_writes_nothing() {
+        for newer_view in [false, true] {
+            let (scope, _directory) = scope(bridge(), true);
+            let gate = Arc::new(tokio::sync::Semaphore::new(0));
+            *scope.save.before_save.lock().unwrap() = Some(Arc::clone(&gate));
+            lock_bridge(&scope.bridge)
+                .storage
+                .insert("k".to_owned(), "old".to_owned());
+            scope.save.generation.fetch_add(1, Ordering::SeqCst);
+            scope.save.pending.store(true, Ordering::SeqCst);
+            let worker = tokio::spawn(save_worker(storage_row(&scope)));
+            // Past its debounce the save waits just before its write.
+            tokio::time::sleep(SAVE_DEBOUNCE * 2).await;
+            assert!(storage_row(&scope).close(), "the close writes the last map");
+            assert_eq!(stored(&scope).unwrap()["k"], "old");
+            scope
+                .state
+                .store_for_test()
+                .webxdc_storage()
+                .delete(scope.account, &scope.instance)
+                .unwrap();
+            if newer_view {
+                let newer = BTreeMap::from([("k".to_owned(), "new".to_owned())]);
+                scope
+                    .state
+                    .webxdc_storage_save(scope.account, &scope.instance, &scope.key, &newer)
+                    .unwrap();
+            }
+            gate.add_permits(1);
+            worker.await.unwrap();
+            assert_eq!(
+                stored(&scope).map(|local| local["k"].clone()),
+                newer_view.then(|| "new".to_owned())
+            );
+        }
+    }
+
+    /// A save that failed leaves the map unsaved: the next try writes it.
+    #[test]
+    fn a_failed_save_is_tried_again() {
+        let (scope, _directory) = scope(bridge(), true);
+        lock_bridge(&scope.bridge)
+            .storage
+            .insert("k".to_owned(), "v".repeat(64));
+        scope.save.generation.fetch_add(1, Ordering::SeqCst);
+        // The quota stands in for a store that refuses the row for now.
+        let quota = |bytes| {
+            scope
+                .state
+                .answer_yapp_storage_quota(&[0x15; 32], bytes)
+                .unwrap();
+        };
+        quota(8);
+        assert!(storage_row(&scope).write().is_err());
+        assert!(stored(&scope).is_none());
+        quota(1024);
+        assert_eq!(storage_row(&scope).write().unwrap(), RowSave::Saved);
+        assert_eq!(stored(&scope).unwrap()["k"], "v".repeat(64));
+    }
+
+    /// A key counts once when its value is replaced, so a full map still takes a value of the
+    /// same size; an empty key is a key as in any `localStorage`.
+    #[test]
+    fn a_replacement_at_the_quota_is_kept_and_one_byte_more_is_not() {
+        let (scope, _directory) = scope(bridge(), true);
+        scope
+            .state
+            .answer_yapp_storage_quota(&[0x15; 32], 1024)
+            .unwrap();
+        let now = Instant::now();
+        assert_eq!(
+            apply_at(&scope, set("k", &"a".repeat(1023)), now),
+            Applied::Storage
+        );
+        assert_eq!(
+            apply_at(&scope, set("k", &"b".repeat(1023)), now),
+            Applied::Storage
+        );
+        assert_eq!(
+            apply_at(&scope, set("k", &"c".repeat(1024)), now),
+            Applied::Nothing
+        );
+        assert_eq!(lock_bridge(&scope.bridge).last_dropped, "storage-quota");
+        assert_eq!(lock_bridge(&scope.bridge).storage["k"], "b".repeat(1023));
+        assert!(storage_kept_script("k", Some(&"b".to_owned())).ends_with("(\"k\", \"b\");"));
+        assert!(storage_kept_script("k", None).ends_with("(\"k\", null);"));
+        assert_eq!(apply_at(&scope, set("k", ""), now), Applied::Storage);
+        assert_eq!(apply_at(&scope, set("", "v"), now), Applied::Storage);
     }
 
     #[test]
@@ -2903,7 +3134,7 @@ mod tests {
         assert_eq!(delivered.yappers.sender.addr, "a".repeat(64));
         assert_eq!(delivered.yappers.sequence, 7);
         assert_eq!(delivered.yappers.seen[0].sequence, 3);
-        let script = BridgeState::delivery_script(&delivered);
+        let script = BridgeState::delivery_script(&delivered, 1);
         assert!(script.starts_with("window.__webxdcReceiveUpdate("));
         assert!(script.contains("\"yappers\""));
         assert!(script.contains("\"sender\""));
@@ -2916,7 +3147,7 @@ mod tests {
             ..update
         })
         .unwrap();
-        assert!(BridgeState::delivery_script(&carry).contains("\"carry\":true"));
+        assert!(BridgeState::delivery_script(&carry, 1).contains("\"carry\":true"));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3083,7 +3314,7 @@ mod tests {
         ];
         for update in &stored {
             let script =
-                BridgeState::delivery_script(&DeliveredUpdate::from_stored(update).unwrap());
+                BridgeState::delivery_script(&DeliveredUpdate::from_stored(update).unwrap(), 1);
             for id in &raw {
                 assert!(!script.contains(id.as_str()), "a raw id reached the page");
             }
@@ -3119,7 +3350,7 @@ mod tests {
             check_import_paths(std::slice::from_ref(&small), 1_000, 4_000).unwrap(),
             vec![PickedFile {
                 name: "note.txt".to_owned(),
-                path: small.clone(),
+                source: PickedSource::Path(small.clone()),
                 size: 5,
             }]
         );
@@ -3195,7 +3426,7 @@ mod tests {
     fn a_streamed_import_is_a_begin_bounded_chunks_and_an_end() {
         let file = PickedFile {
             name: "film \"one\".mp4".to_owned(),
-            path: std::path::PathBuf::from("film.mp4"),
+            source: PickedSource::Path(std::path::PathBuf::from("film.mp4")),
             size: 3,
         };
         let begin = import_begin_script("abc", std::slice::from_ref(&file));
@@ -3295,7 +3526,7 @@ mod tests {
             Err("webxdc_import_invalid")
         );
         assert!(import_answer_script("x", Err("webxdc_busy")).contains("\"webxdc_busy\""));
-        assert!(import_answer_script("x", Ok(&[])).ends_with("[], null);"));
+        assert!(import_answer_script("x", Ok(())).ends_with("(\"x\", null);"));
     }
 
     /// YA-4: what the bridge accepts into the map must be saveable under the same quota.

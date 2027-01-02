@@ -1214,7 +1214,8 @@ impl MessageArchiveRepository<'_> {
     /// sequence, so a receiver's dedupe index stays exact. A `checkpoint` update releases
     /// every earlier update of this device in the instance
     /// ([`hub_core::webxdc::WEBXDC_UPDATE_EXT_CHECKPOINT`]); any other names the device's
-    /// newest checkpoint.
+    /// newest checkpoint. The friend packet the update owes is kept in the same write
+    /// ([`crate::WebxdcOwedPacket`]), and the accepted update `accepted` it authors goes.
     #[allow(clippy::too_many_arguments)]
     pub fn author_app_update(
         &self,
@@ -1228,6 +1229,7 @@ impl MessageArchiveRepository<'_> {
         seen: Vec<hub_core::webxdc::WebxdcSeen>,
         checkpoint: bool,
         created_at_ms: u64,
+        accepted: Option<u64>,
     ) -> Result<crate::WebxdcAuthorOutcome, MessageArchiveStoreError> {
         let write = crate::durable_write(&self.store.database())?;
         let mark = super::carrier::carrier_mark_in_write(&write)?;
@@ -1260,9 +1262,15 @@ impl MessageArchiveRepository<'_> {
         // A friend offline for hours must not collect every update a busy Yapp writes, and app
         // traffic never takes the outbox room the user's own messages need: past the route's
         // share, or the outbox's headroom, the Yapp is told to slow down before anything is
-        // stored.
-        if !crate::outbox::app_update_has_room_in_write(&write, account, peer)
-            .map_err(|error| MessageArchiveStoreError::Outbox(Box::new(error)))?
+        // stored. Packets still owed to the friend count as the route's.
+        if crate::webxdc_state::owed_packets_in_write(
+            &write,
+            account,
+            peer,
+            crate::outbox::APP_UPDATE_ROUTE_PENDING,
+        )? >= crate::outbox::APP_UPDATE_ROUTE_PENDING
+            || !crate::outbox::app_update_has_room_in_write(&write, account, peer)
+                .map_err(|error| MessageArchiveStoreError::Outbox(Box::new(error)))?
         {
             return Ok(crate::WebxdcAuthorOutcome::TooFast {
                 retry_at_ms: created_at_ms.saturating_add(APP_UPDATE_ROUTE_FULL_RETRY_MS),
@@ -1365,7 +1373,6 @@ impl MessageArchiveRepository<'_> {
                     "authored mini app update row is missing",
                 ))?
         };
-        write.commit()?;
         let body = hub_core::webxdc::DirectMessageAppUpdate::encode(
             *instance,
             update.author_serial,
@@ -1375,6 +1382,20 @@ impl MessageArchiveRepository<'_> {
             update.checkpoint,
         )
         .map_err(|_| MessageArchiveStoreError::InvalidHistoryRequest)?;
+        crate::webxdc_state::owe_packet_in_write(
+            &write,
+            webxdc_key,
+            account,
+            peer,
+            instance,
+            update.author_serial,
+            created_at_ms,
+            &body,
+        )?;
+        if let Some(seq) = accepted {
+            crate::webxdc_state::remove_accepted_in_write(&write, account, instance, seq)?;
+        }
+        write.commit()?;
         Ok(crate::WebxdcAuthorOutcome::Authored { update, body })
     }
 

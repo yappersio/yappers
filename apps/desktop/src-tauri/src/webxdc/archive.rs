@@ -148,10 +148,25 @@ impl XdcArchive {
         }
     }
 
+    /// The prelude a phone injects into every frame: the whole one but for the storage map, so it
+    /// stays small whatever the app keeps. The pages themselves are served with the map
+    /// ([`serve`]), before any script of theirs.
+    #[cfg(any(mobile, test))]
+    pub(crate) fn injected_prelude(&self) -> String {
+        js::prelude(&self.initial.without_storage())
+    }
+
     /// The prelude this instance carries, for the view's initialization
     /// scripts in every frame.
+    #[cfg_attr(mobile, allow(dead_code))]
     pub(crate) fn prelude(&self) -> String {
         js::prelude(&self.initial)
+    }
+
+    /// The data a test's view starts with.
+    #[cfg(test)]
+    pub(crate) fn set_local(&mut self, local: BTreeMap<String, String>) {
+        self.initial.local = local;
     }
 
     /// The manifest name, the icon hash and the self-description of a bundle

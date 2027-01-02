@@ -158,6 +158,7 @@ impl OutboxRepository<'_> {
                 follow_up: input.follow_up,
                 dm_history_share: None,
                 resync_answer: input.resync_answer,
+                owed_app_update: None,
             }),
         )
     }
@@ -199,6 +200,7 @@ impl OutboxRepository<'_> {
                 }),
                 dm_history_share: None,
                 resync_answer: false,
+                owed_app_update: None,
             }),
         )
     }
@@ -213,6 +215,7 @@ impl OutboxRepository<'_> {
         mailbox: PacketSendOptions,
         profile_publication: Option<crate::ProfileCardPublication>,
         dm_history_share: Option<crate::DmHistoryShareCommit<'_>>,
+        owed_app_update: Option<&crate::WebxdcOwedPacket>,
         entropy: &mut E,
         mut build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
@@ -245,6 +248,7 @@ impl OutboxRepository<'_> {
                 acceptance: None,
                 dm_history_share,
                 resync_answer: false,
+                owed_app_update,
             }),
         )
     }

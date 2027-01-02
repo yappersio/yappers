@@ -17,6 +17,7 @@ import {
   webxdcCatalogFetch,
   webxdcChannelInstance,
   webxdcIcon,
+  webxdcImportAnswer,
   webxdcOpen,
   webxdcSetVisible,
   webxdcSetBounds,
@@ -270,6 +271,19 @@ describe("mini app bridge in app rooms (S6)", () => {
     vi.mocked(invoke).mockResolvedValueOnce({ canInstall: true, pin: null });
     await expect(webxdcAppRoom("1".repeat(64), "2".repeat(64))).resolves.toEqual({ canInstall: true, pin: null });
     expect(invoke).toHaveBeenLastCalledWith("webxdc_app_room", { request: { roomId: "1".repeat(64), channelId: "2".repeat(64) } });
+  });
+});
+
+describe("phone imports", () => {
+  it("hands over the picked files, or why there are none", async () => {
+    vi.mocked(invoke).mockResolvedValue(undefined);
+    const instance = "ab".repeat(16);
+    await webxdcImportAnswer(instance, "1", [{ name: "a.txt", data: "YQ==" }]);
+    await webxdcImportAnswer(instance, "2", "tooLarge");
+    expect(vi.mocked(invoke).mock.calls.slice(-2)).toEqual([
+      ["webxdc_import_answer", { request: { instance, id: "1", files: [{ name: "a.txt", data: "YQ==" }] } }],
+      ["webxdc_import_answer", { request: { instance, id: "2", files: [], refusal: "tooLarge" } }],
+    ]);
   });
 });
 

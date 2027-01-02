@@ -14,8 +14,8 @@ import java.io.InputStream
  * `Binder.transact`s with fixed codes; both services are private to this app (not exported), and
  * every transaction is refused unless it comes from this app's own uid.
  *
- * Bodies that can be large (an app file served to the Yapp) travel through a pipe, never in a
- * parcel. Control scripts are still parcelled and a failed transaction must stop the view.
+ * Bodies that can be large (an app file served to the Yapp, a script that hands it a large state)
+ * travel through a pipe, never in a parcel.
  */
 internal object YappIpc {
   /** The control interface the Yapp process serves (app -> Yapp). */
@@ -26,6 +26,8 @@ internal object YappIpc {
   const val CLOSE = 4
   const val SNAPSHOT = 5
   const val PID = 6
+  /** `EVALUATE` with the script's UTF-8 bytes in a pipe. */
+  const val EVALUATE_PIPE = 7
 
   /** The host interface the app serves (Yapp -> app, then Rust). */
   const val HOST = "io.yappers.app.YappHost"
@@ -38,10 +40,25 @@ internal object YappIpc {
   /** The largest bridge message carried: Rust drops anything over its 512 KiB bound anyway. */
   const val MAX_MESSAGE_BYTES = 512 * 1024
 
-  // writeString copies UTF-16 into a shared 1 MiB Binder buffer. Reject a
-  // script that cannot possibly fit before allocating that copy. Smaller
-  // transactions can still fail under load and must be checked individually.
-  fun scriptFits(script: String): Boolean = script.length < 512 * 1024
+  /**
+   * The longest script parcelled with its transaction. writeString copies UTF-16 into the shared
+   * 1 MiB Binder buffer, of which one-way calls get half; a longer script goes through a pipe.
+   */
+  const val INLINE_SCRIPT_CHARS = 128 * 1024
+
+  fun scriptFits(script: String): Boolean = script.length <= INLINE_SCRIPT_CHARS
+
+  /** The largest script a pipe carries into the Yapp process, in UTF-8 bytes. */
+  const val MAX_SCRIPT_BYTES = 64 * 1024 * 1024
+
+  /**
+   * The bytes of a script for a pipe, or null for one past its bound. A character takes at most
+   * three bytes, so a script that cannot fit is refused before it is copied. Pure, tested on the JVM.
+   */
+  fun pipedScript(script: String, limit: Int = MAX_SCRIPT_BYTES): ByteArray? {
+    if (script.length > limit) return null
+    return script.toByteArray(Charsets.UTF_8).takeIf { it.size <= limit }
+  }
 
   /** The largest served file read back from a pipe: an app bundle is at most 10 MiB unpacked per file here. */
   const val MAX_SERVED_BYTES = 64 * 1024 * 1024

@@ -66,7 +66,7 @@ open class YappProcessService : Service() {
   private val control = object : Binder() {
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
       if (!YappIpc.fromThisApp()) return false
-      if (code !in YappIpc.OPEN..YappIpc.PID) return super.onTransact(code, data, reply, flags)
+      if (code !in YappIpc.OPEN..YappIpc.EVALUATE_PIPE) return super.onTransact(code, data, reply, flags)
       data.enforceInterface(YappIpc.CONTROL)
       when (code) {
         YappIpc.OPEN -> open(data, reply)
@@ -74,6 +74,21 @@ open class YappProcessService : Service() {
           val wanted = data.readLong()
           val script = data.readString().orEmpty()
           main.post { if (wanted == generation) view?.evaluateJavascript(script, null) }
+        }
+        YappIpc.EVALUATE_PIPE -> {
+          val wanted = data.readLong()
+          // Read here, on the binder thread: one-way calls run one after another, so the scripts
+          // keep their order, and this process's main thread never waits for the app's.
+          @Suppress("DEPRECATION")
+          val pipe = data.readParcelable<ParcelFileDescriptor>(ParcelFileDescriptor::class.java.classLoader)
+          val script = runCatching {
+            pipe?.let { ParcelFileDescriptor.AutoCloseInputStream(it) }
+              ?.use { YappIpc.readBounded(it, YappIpc.MAX_SCRIPT_BYTES) }
+          }.getOrNull()
+          if (script != null) {
+            val text = String(script, Charsets.UTF_8)
+            main.post { if (wanted == generation) view?.evaluateJavascript(text, null) }
+          }
         }
         YappIpc.RELAYOUT -> {
           val wanted = data.readLong()

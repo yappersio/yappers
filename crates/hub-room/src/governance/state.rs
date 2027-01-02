@@ -40,6 +40,7 @@
 //! its own count, so a join through a link touches only that link.
 
 use hub_core::space_infrastructure::RoomSpaceInfrastructureSetAction;
+use hub_core::webxdc_records::AppCarry;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -342,6 +343,10 @@ pub struct GovernanceState {
     /// Each channel's current app pin (plan slice S1): the latest effective
     /// `CHANNEL_APP_SET` and its action.
     channel_apps: Sharded<RoomChannelId, (RoomOperationId, RoomChannelAppSetAction)>,
+    /// The carried state each channel's current app epoch started from: the pin that opened the
+    /// epoch and its carry. Read from the kept pins for an app's first open; no checkpoint row
+    /// commits to it.
+    channel_app_carries: Sharded<RoomChannelId, (RoomOperationId, AppCarry)>,
     /// Each channel's threads by their `THREAD_CREATED` id
     /// (docs/design/threads.md), each as its settings records resolve it.
     threads: Sharded<RoomChannelId, BTreeMap<RoomOperationId, ScopedSpaceThread>>,
@@ -481,6 +486,7 @@ impl GovernanceState {
             channel_authors: Sharded::default(),
             pins: Sharded::default(),
             channel_apps: Sharded::default(),
+            channel_app_carries: Sharded::default(),
             threads: Sharded::default(),
             forum_tags: Sharded::default(),
             approvals: Sharded::default(),
@@ -597,6 +603,7 @@ impl GovernanceState {
             channel_authors,
             pins,
             channel_apps,
+            channel_app_carries,
             threads,
             forum_tags,
             approvals,
@@ -1337,6 +1344,48 @@ fn current_app(ctx: &Ctx<'_>, subject: SubjectId) -> Option<NodeId> {
     })
     .into_iter()
     .max_by_key(|node| (epoch(*node), conflict_key(ctx, *node)))
+}
+
+/// The pin that opened the state epoch of the current app pin `current`, when it carried a
+/// state, with that carry. A later pin of the epoch only changes the bundle and names no carry,
+/// so the epoch's start is read from its first pin: the effective one that had seen no other of
+/// the epoch, and of several (two members opened it at once) the one that became current.
+fn app_epoch_carry(
+    ctx: &Ctx<'_>,
+    subject: SubjectId,
+    current: NodeId,
+) -> Option<(NodeId, AppCarry)> {
+    let graph = ctx.graph();
+    let app = |node: NodeId| match &graph.nodes[node].action {
+        Action::ChannelAppSet(app) => Some(app),
+        _ => None,
+    };
+    let epoch = app(current)?.state_epoch;
+    let of_epoch: Vec<NodeId> = ctx
+        .subject(subject)
+        .iter()
+        .copied()
+        .filter(|node| {
+            graph.nodes[*node].verdict.is_effective()
+                && app(*node).is_some_and(|app| app.state_epoch == epoch)
+        })
+        .collect();
+    if !of_epoch
+        .iter()
+        .any(|node| app(*node).is_some_and(|app| app.ext.carry.is_some()))
+    {
+        return None;
+    }
+    of_epoch
+        .iter()
+        .copied()
+        .filter(|node| {
+            !of_epoch
+                .iter()
+                .any(|earlier| ctx.dominates(*node, subject, *earlier))
+        })
+        .max_by_key(|node| conflict_key(ctx, *node))
+        .and_then(|node| Some((node, app(node)?.ext.carry?)))
 }
 
 /// Of `subject`'s effective records that `includes`, those no other one had
@@ -2556,6 +2605,16 @@ impl GovernanceState {
         self.channel_apps
             .get(&channel_id)
             .map(|(operation_id, app)| (*operation_id, app))
+    }
+
+    /// The carried state the channel's current app epoch started from, whichever later pin of the
+    /// epoch is current: the pin that opened the epoch and its carry.
+    #[must_use]
+    pub fn channel_app_carry(
+        &self,
+        channel_id: RoomChannelId,
+    ) -> Option<(RoomOperationId, AppCarry)> {
+        self.channel_app_carries.get(&channel_id).copied()
     }
 
     /// Whether an effective `CHANNEL_ARCHIVED` deleted the channel.

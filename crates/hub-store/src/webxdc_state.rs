@@ -47,8 +47,17 @@ use serde::{Deserialize, Serialize};
 use crate::{Store, StoreError, schema};
 
 mod local_data;
+mod outgoing;
 pub use local_data::{
     WEBXDC_STALE_AFTER_MS, WebxdcInstancePage, WebxdcLocalBytes, WebxdcLocalClear, WebxdcStaleSweep,
+};
+pub(crate) use outgoing::{
+    SentTimes, owe_packet_in_write, owed_packets_in_write, remove_accepted_in_write,
+    settle_owed_packet_in_write,
+};
+pub use outgoing::{
+    WEBXDC_ACCEPTED_UPDATES_PER_INSTANCE, WebxdcAcceptedUpdate, WebxdcOwedPacket,
+    WebxdcOwedPacketCursor, WebxdcOwedSetup, WebxdcSetupPlace, WebxdcWaitingUpdate,
 };
 
 /// Update rows carry the carry flag (compaction).
@@ -1460,21 +1469,7 @@ fn replay_pending_updates(
         if now_ms.saturating_sub(update.received_at_ms) > WEBXDC_PENDING_UPDATE_TTL_MS {
             continue;
         }
-        match append_update_in_write(
-            write,
-            seal_key,
-            record.account,
-            &record.instance,
-            update.author_account,
-            update.author_device,
-            update.author_serial,
-            update.payload,
-            update.summary,
-            update.seen,
-            update.checkpoint,
-            update.received_at_ms,
-            Some(update.signed_at_ms),
-        ) {
+        match append_pending_in_write(write, seal_key, record.account, &record.instance, update) {
             Ok(_) => {}
             // The waiting author is not in this instance's conversation after all:
             // the instance still lands and the stranger's row is gone.
@@ -1708,6 +1703,18 @@ impl<'store> WebxdcStateRepository<'store> {
             .try_into()
             .map_err(|_| WebxdcStateError::Corrupt("instance message index is invalid"))?;
         Ok(Some(instance))
+    }
+
+    /// A number that changes whenever one of `account`'s instances is added or deleted, in that
+    /// write: one point read. It is meant for a map built in this process; an earlier version
+    /// does not keep it.
+    pub fn instances_revision(&self, account: AccountId) -> Result<u64, WebxdcStateError> {
+        let read = self.store.database().begin_read()?;
+        Ok(read
+            .open_table(schema::WEBXDC_INSTANCES_REVISION)?
+            .get(account.as_bytes().as_slice())?
+            .and_then(|value| <[u8; 8]>::try_from(value.value()).ok())
+            .map_or(0, u64::from_be_bytes))
     }
 
     /// Every instance of `account`, by instance id: one range over the account's own rows. A
@@ -2180,12 +2187,15 @@ impl<'store> WebxdcStateRepository<'store> {
     /// Webxdc S5: the next author sequence of `device` in a channel instance, taken in one
     /// write: an update signed with it and then lost is never reissued, and an instance row
     /// written again (after its message was resolved anew) never goes below what the device
-    /// already wrote there, as its materialized updates show (review M2).
+    /// already wrote there, as its materialized updates show (review M2). The accepted update
+    /// `accepted`, when given, notes the sequence in the same write, so a start after a crash
+    /// can tell whether it was published ([`Self::own_lane_update_landed`]).
     pub fn take_lane_sequence(
         &self,
         account: AccountId,
         instance: &WebxdcInstanceId,
         device: DeviceId,
+        accepted: Option<u64>,
     ) -> Result<u64, WebxdcStateError> {
         let write = crate::durable_write(&self.store.database())?;
         let mut record = instance_in_write(&write, account, instance)?
@@ -2211,6 +2221,9 @@ impl<'store> WebxdcStateRepository<'store> {
             instance_key(account, instance).as_slice(),
             encode_instance(&record)?.as_slice(),
         )?;
+        if let Some(seq) = accepted {
+            outgoing::mark_accepted_in_write(&write, account, instance, seq, sequence)?;
+        }
         write.commit()?;
         Ok(sequence)
     }
@@ -2879,6 +2892,7 @@ pub(crate) fn insert_instance_in_write_at(
     write
         .open_table(schema::WEBXDC_INSTANCES)?
         .insert(key.as_slice(), row.as_slice())?;
+    instances_changed_in_write(write, record.account)?;
     note_activity_in_write(
         write,
         record.account,
@@ -2895,6 +2909,24 @@ pub(crate) fn insert_instance_in_write_at(
     // arrival order, before any later update.
     replay_pending_updates(write, seal_key, record, now_ms)?;
     Ok(true)
+}
+
+/// Notes that an instance of `account` was added or deleted
+/// ([`WebxdcStateRepository::instances_revision`]).
+fn instances_changed_in_write(
+    write: &redb::WriteTransaction,
+    account: AccountId,
+) -> Result<(), WebxdcStateError> {
+    let mut table = write.open_table(schema::WEBXDC_INSTANCES_REVISION)?;
+    let held = table
+        .get(account.as_bytes().as_slice())?
+        .and_then(|value| <[u8; 8]>::try_from(value.value()).ok())
+        .map_or(0, u64::from_be_bytes);
+    table.insert(
+        account.as_bytes().as_slice(),
+        held.wrapping_add(1).to_be_bytes().as_slice(),
+    )?;
+    Ok(())
 }
 
 /// Remove the row the instance-message index names, if the message had one.
@@ -3044,6 +3076,8 @@ pub(crate) fn delete_instance_in_write(
             pace.remove(row_key.as_slice())?;
         }
     }
+    outgoing::forget_accepted_in_write(write, account, instance)?;
+    instances_changed_in_write(write, account)?;
     write
         .open_table(schema::WEBXDC_INSTANCES)?
         .remove(key.as_slice())?;
@@ -3063,6 +3097,7 @@ pub(crate) fn delete_instance_in_write(
     write
         .open_table(schema::WEBXDC_STORAGE)?
         .remove(crate::webxdc_storage::row_key(account, &instance_hex).as_slice())?;
+    crate::webxdc_storage::forget_aside_in_write(write, account, &instance_hex)?;
     Ok(true)
 }
 
@@ -3127,26 +3162,36 @@ pub(crate) fn apply_copied_update_in_write(
         .map_err(|_| WebxdcStateError::InvalidUpdate)?;
     // The own device this copy comes from judged the author's updates in their order. What it
     // holds no row for between two of them was released by a checkpoint or judged out, and no
-    // copy can ever bring it: the copy's own update is the next one due here.
-    if entry.author_account != account
-        && let Some(record) = instance_in_write(write, account, &update.instance)?
-        && record.dm_peer().is_some()
-        && !record.mode.waiting_for_state()
-    {
+    // copy can ever bring it: the copy's own update is the next one due here. One that waits
+    // here in between came from the author itself and is judged in its place first.
+    let paced = entry.author_account != account
+        && instance_in_write(write, account, &update.instance)?
+            .is_some_and(|record| record.dm_peer().is_some() && !record.mode.waiting_for_state());
+    if paced {
         let pace_key = cursor_key(
             account,
             &update.instance,
             entry.author_account,
             entry.author_device,
         );
-        let (next, times) = dm_pace_in_write(write, &pace_key)?;
-        if update.serial > next {
-            write_dm_pace_in_write(write, &pace_key, update.serial, &times)?;
+        for waiting in take_waiting_before(
+            write,
+            key,
+            account,
+            &update.instance,
+            entry.author_account,
+            entry.author_device,
+            update.serial,
+            admitted_at_ms,
+        )? {
+            pace_reaches_in_write(write, &pace_key, waiting.author_serial)?;
+            append_pending_in_write(write, key, account, &update.instance, waiting)?;
         }
+        pace_reaches_in_write(write, &pace_key, update.serial)?;
     }
     // An update written while its author was blocked is judged out in its place by the append,
     // as at the original receipt: no row, here as there.
-    append_update_in_write(
+    let outcome = append_update_in_write(
         write,
         key,
         account,
@@ -3160,6 +3205,84 @@ pub(crate) fn apply_copied_update_in_write(
         update.checkpoint(),
         admitted_at_ms,
         Some(entry.signed_at_ms),
+    )?;
+    // As at a direct receipt: the copy may be the predecessor its successors wait for.
+    if paced && let Some(record) = instance_in_write(write, account, &update.instance)? {
+        replay_pending_updates(write, key, &record, admitted_at_ms)?;
+    }
+    Ok(outcome)
+}
+
+/// Makes `serial` the next sequence due of one author device, unless a later one is.
+fn pace_reaches_in_write(
+    write: &redb::WriteTransaction,
+    pace_key: &[u8],
+    serial: u64,
+) -> Result<(), WebxdcStateError> {
+    let (next, times) = dm_pace_in_write(write, pace_key)?;
+    if serial > next {
+        write_dm_pace_in_write(write, pace_key, serial, &times)?;
+    }
+    Ok(())
+}
+
+/// Takes the updates of one author device that wait in `instance` for a predecessor and come
+/// before `serial`, in sequence order; one past its TTL or unreadable is only dropped.
+#[allow(clippy::too_many_arguments)]
+fn take_waiting_before(
+    write: &redb::WriteTransaction,
+    seal_key: &hub_crypto::WebxdcStorageKey,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    author_account: AccountId,
+    author_device: DeviceId,
+    serial: u64,
+    now_ms: u64,
+) -> Result<Vec<WebxdcPendingUpdate>, WebxdcStateError> {
+    let mut prefix = pending_instance_prefix(account, author_account, instance);
+    prefix.extend_from_slice(author_device.as_bytes());
+    let mut end = prefix.clone();
+    end.extend_from_slice(&serial.to_be_bytes());
+    let mut table = write.open_table(schema::WEBXDC_PENDING_UPDATES)?;
+    let mut rows = Vec::new();
+    for entry in table.range::<&[u8]>(prefix.as_slice()..end.as_slice())? {
+        let (key, value) = entry?;
+        rows.push((key.value().to_vec(), value.value().to_vec()));
+    }
+    let mut waiting = Vec::with_capacity(rows.len());
+    for (key, value) in rows {
+        table.remove(key.as_slice())?;
+        if let Ok(update) = decode_pending(&value, seal_key, account, instance)
+            && now_ms.saturating_sub(update.received_at_ms) <= WEBXDC_PENDING_UPDATE_TTL_MS
+        {
+            waiting.push(update);
+        }
+    }
+    Ok(waiting)
+}
+
+/// Judges one update that waited, as at its own receipt.
+fn append_pending_in_write(
+    write: &redb::WriteTransaction,
+    seal_key: &hub_crypto::WebxdcStorageKey,
+    account: AccountId,
+    instance: &WebxdcInstanceId,
+    update: WebxdcPendingUpdate,
+) -> Result<WebxdcUpdateOutcome, WebxdcStateError> {
+    append_update_in_write(
+        write,
+        seal_key,
+        account,
+        instance,
+        update.author_account,
+        update.author_device,
+        update.author_serial,
+        update.payload,
+        update.summary,
+        update.seen,
+        update.checkpoint,
+        update.received_at_ms,
+        Some(update.signed_at_ms),
     )
 }
 
@@ -4075,13 +4198,13 @@ mod tests {
         // The row starts at 1, but the device already wrote sequence 5 here.
         assert_eq!(
             state
-                .take_lane_sequence(ACCOUNT, &instance, DEVICE)
+                .take_lane_sequence(ACCOUNT, &instance, DEVICE, None)
                 .unwrap(),
             6
         );
         assert_eq!(
             state
-                .take_lane_sequence(ACCOUNT, &instance, DEVICE)
+                .take_lane_sequence(ACCOUNT, &instance, DEVICE, None)
                 .unwrap(),
             7
         );
@@ -4434,7 +4557,7 @@ mod tests {
         state.put_app_room_instance(test_key(), &room).unwrap();
         assert_eq!(
             state
-                .take_lane_sequence(ACCOUNT, &instance, DEVICE)
+                .take_lane_sequence(ACCOUNT, &instance, DEVICE, None)
                 .unwrap(),
             6
         );
@@ -5725,6 +5848,7 @@ mod tests {
                 Vec::new(),
                 false,
                 1_000,
+                None,
             )
             .unwrap();
         let crate::WebxdcAuthorOutcome::Authored { update, body } = outcome else {
@@ -5768,6 +5892,7 @@ mod tests {
                 Vec::new(),
                 false,
                 1_001,
+                None,
             )
             .unwrap()
         else {
@@ -5794,6 +5919,7 @@ mod tests {
                     Vec::new(),
                     checkpoint,
                     1_000 + n * 60_000,
+                    None,
                 )
                 .unwrap();
             let crate::WebxdcAuthorOutcome::Authored { update, body } = outcome else {
@@ -5856,6 +5982,7 @@ mod tests {
                 Vec::new(),
                 false,
                 1_000,
+                None,
             )
             .unwrap();
         let page = store
@@ -6019,6 +6146,7 @@ mod tests {
                     Vec::new(),
                     false,
                     at,
+                    None,
                 )
                 .unwrap()
             else {
@@ -6062,6 +6190,58 @@ mod tests {
         );
         // The fresh device serves both sides on in turn.
         assert_eq!(history_updates(&fresh).len(), 40);
+    }
+
+    /// An update copied from a sibling fills the gap its successors wait behind: they apply in
+    /// order in the same write, and one that waits before a copied later update is judged first.
+    #[test]
+    fn a_copied_predecessor_releases_the_updates_that_wait_for_it() {
+        let (store, _temp) = open();
+        let held = || -> Vec<u64> {
+            store
+                .webxdc_state()
+                .updates(test_key(), ACCOUNT, &INSTANCE, 0, 100)
+                .unwrap()
+                .iter()
+                .map(|update| update.author_serial)
+                .collect()
+        };
+        let copy = |serial: u64| {
+            store
+                .webxdc_state()
+                .apply_copied_update(
+                    test_key(),
+                    ACCOUNT,
+                    &copied(
+                        PEER,
+                        OTHER_DEVICE,
+                        serial,
+                        &format!(r#"{{"n":{serial}}}"#),
+                        2_000 + serial,
+                    ),
+                    9_000,
+                )
+                .unwrap()
+        };
+        let direct = |serial: u64| {
+            receive_peer(
+                &store,
+                serial,
+                &format!(r#"{{"n":{serial}}}"#),
+                2_000 + serial,
+            )
+        };
+        assert_eq!(direct(2), WebxdcUpdateOutcome::Pending);
+        assert!(matches!(copy(1), WebxdcUpdateOutcome::Inserted { .. }));
+        assert_eq!(held(), [1, 2]);
+        assert!(matches!(direct(3), WebxdcUpdateOutcome::Inserted { .. }));
+        // The sibling's copy jumps to 7; the author's own 5 and 6 wait here in between.
+        assert_eq!(direct(5), WebxdcUpdateOutcome::Pending);
+        assert_eq!(direct(6), WebxdcUpdateOutcome::Pending);
+        assert_eq!(direct(8), WebxdcUpdateOutcome::Pending);
+        assert!(matches!(copy(7), WebxdcUpdateOutcome::Inserted { .. }));
+        assert_eq!(held(), [1, 2, 3, 5, 6, 7, 8]);
+        assert_eq!(pending_rows(&store), 0);
     }
 
     /// The same peer update from the mailbox and from a sibling's copy is one row: copies

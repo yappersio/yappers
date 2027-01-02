@@ -197,6 +197,7 @@ impl<'store> OutboxRepository<'store> {
                 mailbox: None,
                 dm_history_share: None,
                 resync_answer: false,
+                owed_app_update: None,
                 archive: Some(MessageArchiveHook {
                     own_history: None,
                     local_device,
@@ -281,6 +282,7 @@ impl<'store> OutboxRepository<'store> {
                 acceptance: None,
                 dm_history_share: None,
                 resync_answer: false,
+                owed_app_update: None,
             }),
         )
     }
@@ -678,6 +680,11 @@ impl<'store> OutboxRepository<'store> {
             &write,
             &crate::PacketActivityRecord::sent(&delivery.envelope)?,
         )?;
+        if let Some(owed) = effects.and_then(|effects| effects.owed_app_update)
+            && !crate::webxdc_state::settle_owed_packet_in_write(&write, owed)?
+        {
+            return Err(OutboxStoreError::AppUpdateSettled);
+        }
         if let Some(request) = message_archive.and_then(|hook| hook.completes) {
             crate::pending_sends::complete_pending_send_in_write(
                 &write,

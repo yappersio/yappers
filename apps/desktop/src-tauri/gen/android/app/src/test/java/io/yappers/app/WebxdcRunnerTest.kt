@@ -75,6 +75,17 @@ class WebxdcRunnerTest {
     assertTrue(YappIpc.scriptFits("ok"))
     assertFalse(YappIpc.scriptFits("a".repeat(512 * 1024)))
     assertFalse(YappIpc.scriptFits("🌐".repeat(256 * 1024)))
+    // Two bytes a character, in the half of the 1 MiB buffer one-way calls share.
+    assertTrue(YappIpc.INLINE_SCRIPT_CHARS * 2 < 512 * 1024)
+    assertFalse(YappIpc.scriptFits("a".repeat(YappIpc.INLINE_SCRIPT_CHARS + 1)))
+  }
+
+  @Test fun aScriptPastTheInlineBoundTravelsWholeThroughAPipeOrIsRefused() {
+    val script = "é🌐".repeat(100_000)
+    val bytes = YappIpc.pipedScript(script)!!
+    assertEquals(script, String(YappIpc.readBounded(bytes.inputStream(), YappIpc.MAX_SCRIPT_BYTES)!!, Charsets.UTF_8))
+    assertNull(YappIpc.pipedScript("aaa", 2))
+    assertNull(YappIpc.pipedScript("ééé", 5))
   }
 
   @Test fun yappsNeedAndroidElevenForTheirOwnProcess() {

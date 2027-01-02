@@ -266,6 +266,11 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "webxdc_activity_at",
     "webxdc_opened_at",
     "webxdc_hosted_instances",
+    "webxdc_instances_revision",
+    "webxdc_owed_packets",
+    "webxdc_accepted_updates",
+    "webxdc_owed_setups",
+    "webxdc_storage_aside",
 ];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PersistedRowsFingerprint {
@@ -435,6 +440,11 @@ const OPERATIONAL_TABLES: &[&str] = &[
     "webxdc_hosted_instances",
     "webxdc_opened_app_rooms",
     "webxdc_opened_at",
+    "webxdc_instances_revision",
+    // What waits to be sent leaves as soon as a launch sends it.
+    "webxdc_accepted_updates",
+    "webxdc_owed_packets",
+    "webxdc_owed_setups",
     "webxdc_pending_updates",
     "webxdc_recent_authors",
     "webxdc_update_usage",
@@ -610,6 +620,7 @@ const USER_DATA_TABLES: &[&str] = &[
     "webxdc_instances",
     "webxdc_removed_instances",
     "webxdc_storage",
+    "webxdc_storage_aside",
     "webxdc_update_authors",
     "webxdc_update_cursors",
     "webxdc_updates",

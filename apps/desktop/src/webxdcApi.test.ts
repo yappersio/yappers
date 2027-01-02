@@ -22,13 +22,13 @@ type Page = {
       multiple?: boolean;
     }) => Promise<unknown[]>;
   };
-  __webxdcReceiveUpdate: (update: Delivered) => void;
+  __webxdcReceiveUpdate: (update: Delivered, listener: number) => void;
   __webxdcSendToChatResult: (id: string, error: string | null) => void;
-  __webxdcImportFilesResult: (id: string, files: unknown) => void;
+  __webxdcImportFilesResult: (id: string, error: string | null) => void;
 };
 
 /** The page, and every bridge message it posted (parsed). */
-function load(linkVideo = false): { page: Page; posted: unknown[] } {
+function load(linkVideo = false, given: object = {}): { page: Page; posted: unknown[] } {
   const posted: unknown[] = [];
   const window = {
     __WEBXDC_INITIAL__: {
@@ -39,6 +39,7 @@ function load(linkVideo = false): { page: Page; posted: unknown[] } {
       canWrite: true,
       local: {},
       storageQuotaBytes: 5 * 1024 * 1024,
+      ...given,
     },
     ipc: { postMessage: (text: string) => posted.push(JSON.parse(text)) },
   };
@@ -80,9 +81,9 @@ it("only declared Yapps can use playback and old loads cannot deliver state", ()
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 
-/** What the host does for a replay request: deliver the stored tail in order. */
-function deliver(page: Page, serials: number[]): void {
-  for (const serial of serials) page.__webxdcReceiveUpdate({ serial });
+/** What the host does for a replay request: deliver the stored tail in order to its listener. */
+function deliver(page: Page, serials: number[], listener = 1): void {
+  for (const serial of serials) page.__webxdcReceiveUpdate({ serial }, listener);
 }
 
 describe("webxdc.sendToChat and webxdc.importFiles", () => {
@@ -137,7 +138,7 @@ describe("webxdc.sendToChat and webxdc.importFiles", () => {
     expect(message.extensions).toEqual([".ics"]);
     expect(message.mimeTypes).toEqual(["text/calendar"]);
     expect(message.multiple).toBe(true);
-    page.__webxdcImportFilesResult(message.id, []);
+    page.__webxdcImportFilesResult(message.id, null);
     await expect(promise).resolves.toEqual([]);
   });
 
@@ -155,7 +156,7 @@ describe("webxdc update delivery (snapshot plus tail)", () => {
     const { page, posted } = load();
     const seen: Delivered[] = [];
     await page.webxdc.setUpdateListener((update) => seen.push(update));
-    expect(posted).toEqual([{ type: "replay", after: 0 }]);
+    expect(posted).toEqual([{ type: "replay", after: 0, id: 1 }]);
     deliver(page, [1, 2, 3]);
     await settle();
 
@@ -166,21 +167,11 @@ describe("webxdc update delivery (snapshot plus tail)", () => {
     const { page, posted } = load();
     const seen: Delivered[] = [];
     await page.webxdc.setUpdateListener((update) => seen.push(update), 2);
-    expect(posted).toEqual([{ type: "replay", after: 2 }]);
+    expect(posted).toEqual([{ type: "replay", after: 2, id: 1 }]);
     deliver(page, [3, 4]);
     await settle();
 
     expect(seen.map((update) => update.serial)).toEqual([3, 4]);
-  });
-
-  it("keeps a delivery that arrives during the listener's flush after it", async () => {
-    const { page } = load();
-    const seen: Delivered[] = [];
-    await page.webxdc.setUpdateListener((update) => seen.push(update));
-    deliver(page, [1, 2]);
-    await settle();
-
-    expect(seen.map((update) => update.serial)).toEqual([1, 2]);
   });
 
   it("delivers an update it already received once", async () => {
@@ -193,17 +184,92 @@ describe("webxdc update delivery (snapshot plus tail)", () => {
     expect(seen.map((update) => update.serial)).toEqual([1, 2, 3]);
   });
 
-  it("asks the host once and replays from what it received when the listener is set again", async () => {
+  it("asks the host again for a later listener and drops what was on its way for the first", async () => {
     const { page, posted } = load();
-    await page.webxdc.setUpdateListener(() => {});
+    const first: number[] = [];
+    await page.webxdc.setUpdateListener((update) => first.push(update.serial));
     deliver(page, [1, 2]);
-    await settle();
-    const seen: Delivered[] = [];
-    await page.webxdc.setUpdateListener((update) => seen.push(update), 0);
-    await settle();
+    const seen: number[] = [];
+    await page.webxdc.setUpdateListener((update) => seen.push(update.serial), 0);
+    expect(posted).toEqual([
+      { type: "replay", after: 0, id: 1 },
+      { type: "replay", after: 0, id: 2 },
+    ]);
+    // The rest of the first replay arrives late; the second starts from its own serial.
+    deliver(page, [3], 1);
+    deliver(page, [1, 2, 3, 4], 2);
 
-    expect(posted).toEqual([{ type: "replay", after: 0 }]);
-    expect(seen.map((update) => update.serial)).toEqual([1, 2]);
+    expect(first).toEqual([1, 2]);
+    expect(seen).toEqual([1, 2, 3, 4]);
+  });
+});
+
+describe("webxdc.sendUpdate hands an accepted update to the host at once", () => {
+  type Sender = { sendUpdate(update: unknown, description?: string): void };
+  const sender = (page: Page) => page.webxdc as unknown as Sender;
+
+  it("posts a burst past the pace without waiting for a timer, and refuses past its bound", () => {
+    vi.useFakeTimers();
+    try {
+      const { page, posted } = load();
+      for (let n = 0; n < 21; n += 1) sender(page).sendUpdate({ n });
+      expect(posted.map((message) => (message as { payload: { n: number } }).payload.n)).toEqual(
+        Array.from({ length: 21 }, (_, n) => n),
+      );
+      expect(vi.getTimerCount()).toBe(0);
+      for (let n = 21; n < 220; n += 1) sender(page).sendUpdate({ n });
+      expect(() => sender(page).sendUpdate({ n: 220 })).toThrow("queue is full");
+      expect(posted).toHaveLength(220);
+      // The host's pace takes one more each spacing.
+      vi.advanceTimersByTime(1100);
+      sender(page).sendUpdate({ n: 220 });
+      expect(() => sender(page).sendUpdate({ n: 221 })).toThrow("queue is full");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("never posts half a character, which the host could not read", () => {
+    const { page, posted } = load();
+    sender(page).sendUpdate({ text: "a\ud800\ud801b", kept: "\\ud800 \u{1f310}" }, `${"x".repeat(999)}\u{1f310}`);
+    expect(posted).toEqual([{
+      type: "send-update",
+      payload: { text: "a\ufffd\ufffdb", kept: "\\ud800 \u{1f310}" },
+      summary: `${"x".repeat(999)}\ufffd`,
+    }]);
+  });
+});
+
+describe("the page's localStorage is what the host keeps", () => {
+  const storageOf = (page: Page) => (page as unknown as { localStorage: Storage }).localStorage;
+
+  it("counts its agreed quota as the host does, a replaced value once", () => {
+    const { page, posted } = load(false, { storageQuotaBytes: 1024, local: { k: "a".repeat(1023) } });
+    const storage = storageOf(page);
+    storage.setItem("k", "b".repeat(1023));
+    expect(() => storage.setItem("k", "c".repeat(1024))).toThrow("quota");
+    expect(() => storage.setItem("n", "")).toThrow("quota");
+    expect(storage.getItem("k")).toBe("b".repeat(1023));
+    storage.setItem("k", "\u20ac".repeat(341));
+    expect(() => storage.setItem("k", "\u20ac".repeat(342))).toThrow("quota");
+    storage.removeItem("k");
+    storage.setItem("", "v");
+    expect(storage.getItem("")).toBe("v");
+    expect(posted).toHaveLength(4);
+  });
+
+  it("refuses what cannot reach the host and takes back a write the host refused", () => {
+    const { page, posted } = load(false, { local: { k: "old" } });
+    const storage = storageOf(page);
+    expect(() => storage.setItem("k", "\ud800")).toThrow("not text");
+    expect(posted).toEqual([]);
+    const kept = (page as unknown as { __webxdcStorageKept(key: string, value: string | null): void })
+      .__webxdcStorageKept;
+    storage.setItem("k", "new");
+    storage.setItem("n", "new");
+    kept("k", "old");
+    kept("n", null);
+    expect(storage.getItem("k")).toBe("old");
+    expect(storage.getItem("n")).toBeNull();
+    expect(storage.length).toBe(1);
   });
 });
 
@@ -299,6 +365,11 @@ describe("the host watchdog's heartbeat", () => {
     expect(posted.at(-1)).toEqual({ type: "realtime-leave" });
 
     const refused = api.joinRealtimeChannel();
+    // A frame of the channel just left is still on its way when the next one is asked for.
+    const late = vi.fn();
+    refused.setListener(late);
+    host.__webxdcReceiveRealtime(btoa("old"));
+    expect(late).not.toHaveBeenCalled();
     host.__webxdcRealtimeJoined("busy");
     await expect(refused.joined).rejects.toMatchObject({ reason: "busy" });
     expect(() => api.joinRealtimeChannel()).not.toThrow();
@@ -313,34 +384,33 @@ describe("the host watchdog's heartbeat", () => {
     expect(yappers.exportState).toBeNull();
     yappers.exportState = () => ({ board: "x".repeat(5) });
     expect(typeof yappers.exportState).toBe("function");
-    const ask = (page as unknown as { __webxdcExportState: (pieceChars: number) => void })
+    const ask = (page as unknown as { __webxdcExportState: (pieceChars: number, id: number) => void })
       .__webxdcExportState;
-    ask(9);
+    ask(9, 7);
     const text = JSON.stringify({ board: "xxxxx" });
     expect(text.length).toBe(17);
     expect(posted).toEqual([
-      { type: "export-state", seq: 0, last: false, data: text.slice(0, 9) },
-      { type: "export-state", seq: 1, last: true, data: text.slice(9) },
+      { type: "export-state", id: 7, seq: 0, last: false, data: text.slice(0, 9) },
+      { type: "export-state", id: 7, seq: 1, last: true, data: text.slice(9) },
     ]);
     posted.length = 0;
     yappers.exportState = "not a function";
     expect(yappers.exportState).toBeNull();
-    ask(8);
-    expect(posted).toEqual([{ type: "export-state", seq: 0, last: true, data: "", missing: true }]);
+    ask(8, 7);
+    expect(posted).toEqual([{ type: "export-state", id: 7, seq: 0, last: true, data: "", missing: true }]);
     posted.length = 0;
     yappers.exportState = () => {
       throw new Error("broken");
     };
-    ask(8);
-    expect(posted).toEqual([{ type: "export-state", seq: 0, last: true, data: "", missing: true }]);
+    ask(8, 7);
+    expect(posted).toEqual([{ type: "export-state", id: 7, seq: 0, last: true, data: "", missing: true }]);
   });
 
   it("rejects importFiles with the host's refusal instead of an empty pick", async () => {
     const { page, posted } = load();
     const picked = page.webxdc.importFiles({ extensions: [".ics"] });
     const request = posted.at(-1) as { id: string };
-    (page as unknown as { __webxdcImportFilesResult: (id: string, files: unknown, error: string) => void })
-      .__webxdcImportFilesResult(request.id, [], "webxdc_rate_limited");
+    page.__webxdcImportFilesResult(request.id, "webxdc_rate_limited");
     await expect(picked).rejects.toThrow("webxdc_rate_limited");
   });
 
@@ -380,14 +450,6 @@ describe("the host watchdog's heartbeat", () => {
       hooks.__webxdcImportChunk(id, 0, btoa("b"));
       expect(posted).toHaveLength(count);
     } finally { vi.useRealTimers(); }
-  });
-
-  it("rejects a phone response with a broken file instead of delivering a partial pick", async () => {
-    const { page, posted } = load();
-    const picked = page.webxdc.importFiles({ multiple: true });
-    const { id } = posted.at(-1) as { id: string };
-    page.__webxdcImportFilesResult(id, [{ name: "ok", data: "YQ==" }, { name: "bad" }]);
-    await expect(picked).rejects.toThrow("webxdc_import_failed");
   });
 
   it("assembles a streamed pick from its pieces into one File", async () => {

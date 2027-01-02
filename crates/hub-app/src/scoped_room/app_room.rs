@@ -89,14 +89,22 @@ pub struct ChannelAppPin {
     pub name: String,
     pub icon_hash: Option<[u8; 32]>,
     pub pinned_by: AccountId,
-    /// The device that signed the pin: the author of a carry update.
-    pub pinned_by_device: hub_core::ids::DeviceId,
     pub pinned_at_ms: u64,
-    /// The state the epoch starts from (compaction), when the pin carries one.
-    pub carry: Option<AppCarry>,
+    /// The state the epoch started from (compaction), when the pin that opened it carried one.
+    pub carry: Option<ChannelAppCarry>,
     /// The create of the message whose `.xdc` is the bundle; `None` for a pin
     /// that names none (it runs nothing).
     pub bundle_message: Option<RoomOperationId>,
+}
+
+/// The state an app room's epoch started from, as the pin that opened the epoch named it. A later
+/// pin of the epoch (a new bundle) changes nothing of it, so every member starts alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelAppCarry {
+    pub blob: AppCarry,
+    /// Who signed the pin that opened the epoch: the author of the carry update.
+    pub author_account: AccountId,
+    pub author_device: hub_core::ids::DeviceId,
 }
 
 /// What [`ScopedRoomUseCases::set_channel_app`] pins.
@@ -114,6 +122,9 @@ pub struct ChannelAppPinRequest {
     /// Compaction: start the next epoch from this state blob, already published in the
     /// room. Implies a new epoch.
     pub carry: Option<AppCarryRequest>,
+    /// The pin this one may replace: while another one is current it is refused with
+    /// [`ScopedRoomError::AppPinChanged`]. `None` replaces whichever is current.
+    pub replaces: Option<RoomOperationId>,
 }
 
 /// The state blob a compaction pin names: the message whose attachment it is, its BLAKE3
@@ -171,6 +182,21 @@ impl ScopedRoomUseCases {
             .store()
             .room_scoped_durable_operation(scope, pin_operation_id)?
             .ok_or(ScopedRoomError::AppInstanceNotFound)?;
+        let carry = match state.channel_app_carry(channel_id) {
+            None => None,
+            Some((opened, blob)) => {
+                let opened = self
+                    .app
+                    .store()
+                    .room_scoped_durable_operation(scope, opened)?
+                    .ok_or(ScopedRoomError::AppInstanceNotFound)?;
+                Some(ChannelAppCarry {
+                    blob,
+                    author_account: opened.unsigned.id_body.author_account_id,
+                    author_device: opened.unsigned.id_body.author_device_id,
+                })
+            }
+        };
         Ok(Some(ChannelAppPin {
             pin_operation_id,
             bundle_hash: *app.bundle.as_bytes(),
@@ -180,9 +206,8 @@ impl ScopedRoomUseCases {
             name: app.name.as_str().to_owned(),
             icon_hash: app.icon_hash.map(|icon| *icon.as_bytes()),
             pinned_by: operation.unsigned.id_body.author_account_id,
-            pinned_by_device: operation.unsigned.id_body.author_device_id,
             pinned_at_ms: operation.unsigned.id_body.created_at_ms,
-            carry: app.ext.carry,
+            carry,
             bundle_message: app.ext.bundle_message,
         }))
     }
@@ -204,8 +229,8 @@ impl ScopedRoomUseCases {
     /// `install_app` (`InstallAppPermissionDenied`), outside an app room
     /// (`NotAnAppChannel`), without access to the room, and for a pin of the
     /// current epoch while the room is in another mode (`AppModeChangeDenied`:
-    /// this build pins only the shared-state mode). The bundle must already be
-    /// published in the room.
+    /// this build pins only the shared-state mode), and while another pin than
+    /// `request.replaces` is current. The bundle must already be published in the room.
     pub fn set_channel_app(
         &self,
         device: &DeviceKeyBundle,
@@ -253,6 +278,11 @@ impl ScopedRoomUseCases {
         // A bundle the host never reads is refused before anything is signed.
         if request.size > crate::webxdc::MAX_BUNDLE_BYTES {
             return Err(ScopedRoomError::AppBundleTooLarge);
+        }
+        if let Some(replaces) = request.replaces
+            && state.channel_app(channel_id).map(|(pin, _)| pin) != Some(replaces)
+        {
+            return Err(ScopedRoomError::AppPinChanged);
         }
         let current = state.channel_app(channel_id).map(|(_, app)| app);
         let state_epoch = match current {
@@ -391,12 +421,12 @@ impl ScopedRoomUseCases {
             mode: hub_store::WebxdcMode {
                 carry: pin.carry.map(|carry| hub_store::WebxdcCarry {
                     source: hub_store::WebxdcCarrySource::Message {
-                        message: carry.message,
+                        message: carry.blob.message,
                     },
-                    hash: carry.hash,
-                    size: carry.size,
-                    author_account: pin.pinned_by,
-                    author_device: pin.pinned_by_device,
+                    hash: carry.blob.hash,
+                    size: carry.blob.size,
+                    author_account: carry.author_account,
+                    author_device: carry.author_device,
                     applied: false,
                 }),
                 ..hub_store::WebxdcMode::of(pin.mode)

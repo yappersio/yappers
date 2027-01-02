@@ -6,7 +6,7 @@
 
 use std::sync::{
     Arc, Mutex, MutexGuard,
-    atomic::{AtomicU8, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
 #[cfg(any(test, feature = "runtime-e2e"))]
 use std::time::Duration;
@@ -183,6 +183,9 @@ pub(crate) struct RunnerSlot {
     /// post-open drain read and advance the same delivered serial, so two
     /// passes never hand the page the same update.
     delivery: tokio::sync::Mutex<()>,
+    /// A replay pass is asked for and has not begun: a page that sets listeners in a loop never
+    /// has more than one waiting.
+    replay_waits: AtomicBool,
 }
 
 /// An event handler waiting for the view metadata to exist.
@@ -231,6 +234,16 @@ struct OpenMeta {
     /// delivered before, so the tail and every live update after it arrive in
     /// serial order.
     replaying: bool,
+    /// The page's newest listener, which every delivery names: the page drops one that was on
+    /// its way for an earlier listener.
+    listener: u64,
+    /// How many times a page of the view asked for a replay. A page the app navigates to counts
+    /// its listeners from one again, so a pass under way is told by this, not by `listener`.
+    asked: u64,
+    /// The view's one storage writer.
+    save: Arc<bridge::SaveSchedule>,
+    /// The pin an app room's page was opened under; none elsewhere.
+    pin: Option<hub_core::ids::RoomOperationId>,
     /// Note 33, S7: the view's realtime channel, left when the view closes.
     realtime: Arc<RealtimeLink>,
     /// This open view's identity: delivery stops if the view is replaced.
@@ -299,6 +312,8 @@ impl RunnerSlot {
         }
         let view_url = view_url(&input);
         let prepared = input.batch;
+        let state = crate::account_host::current(app)
+            .ok_or_else(|| CommandError::from_code("webxdc_open_failed"))?;
         let deployer_addr = hub_crypto::WebxdcAddressKey::for_instance_salt(&prepared.record.salt)
             .account_addr(prepared.record.created_by);
         let initial = js::InitialData::new(
@@ -308,6 +323,7 @@ impl RunnerSlot {
             input.can_write,
             prepared.local.clone(),
         )
+        .with_storage_quota(state.yapp_storage_quota(&prepared.record.bundle_hash))
         .with_deployer(
             deployer_addr,
             input.deployer_name.clone(),
@@ -327,8 +343,6 @@ impl RunnerSlot {
             }
         })?;
         let manifest_name = archive.manifest_name();
-        let state = crate::account_host::current(app)
-            .ok_or_else(|| CommandError::from_code("webxdc_open_failed"))?;
         // Permissions (`notify.rs`): the page learns of `webxdc.notifications` only when its
         // manifest asks, with the permission it has now; the bridge checks every call again.
         let yapp = Arc::new(crate::webxdc::reminders::yapp_facts(
@@ -359,6 +373,7 @@ impl RunnerSlot {
         let drain_state = Arc::clone(&state);
         let realtime = Arc::new(RealtimeLink::default());
         let chat_lock = prepared.lock;
+        let save = Arc::new(bridge::SaveSchedule::default());
         let scope = BridgeScope {
             account: prepared.account,
             instance: input.instance.clone(),
@@ -369,8 +384,7 @@ impl RunnerSlot {
             state: Arc::clone(&state),
             app: Some(app.clone()),
             bridge: Arc::clone(&bridge),
-            save: Arc::new(bridge::SaveSchedule::default()),
-            sends: Arc::new(bridge::SendQueue::default()),
+            save: Arc::clone(&save),
             realtime: Arc::clone(&realtime),
             yapp,
         };
@@ -387,6 +401,13 @@ impl RunnerSlot {
             view_url: view_url.clone(),
             realtime,
             chat_lock,
+            save,
+            pin: match prepared.record.place {
+                hub_store::WebxdcPlace::AppRoom {
+                    pin_operation_id, ..
+                } => Some(pin_operation_id),
+                _ => None,
+            },
         };
         let request = ViewRequest {
             bounds: Bounds {
@@ -452,38 +473,43 @@ impl RunnerSlot {
         self.close_locked(app).await
     }
 
-    /// Saves the live storage map and last-seen serial; true when a save failed.
+    /// Ends the closed view's storage writer with its last map, keeps the updates its page sent
+    /// last and saves its last-seen serial; true when the map could not be saved.
     async fn flush_storage(&self) -> bool {
         let flush = {
             let host = lock_host(&self.host);
             host.meta.as_ref().map(|meta| {
                 (
-                    meta.account,
-                    meta.instance.clone(),
-                    Arc::clone(&meta.key),
-                    Arc::clone(&meta.state),
-                    lock_bridge(&host.bridge).storage.clone(),
+                    bridge::StorageRow {
+                        save: Arc::clone(&meta.save),
+                        bridge: Arc::clone(&host.bridge),
+                        state: Arc::clone(&meta.state),
+                        key: Arc::clone(&meta.key),
+                        account: meta.account,
+                        instance: meta.instance.clone(),
+                    },
                     meta.last_serial,
                 )
             })
         };
-        match flush {
-            Some((account, instance, key, state, local, last_serial)) => {
-                if state
-                    .webxdc_mark_seen(account, &instance, last_serial)
-                    .is_err()
-                {
-                    tracing::warn!("mini app last seen serial could not be saved");
-                }
-                tokio::task::spawn_blocking(move || {
-                    state.webxdc_storage_save(account, &instance, &key, &local)
-                })
-                .await
-                .map(|saved| saved.is_err())
-                .unwrap_or(true)
-            }
-            None => false,
+        let Some((row, last_serial)) = flush else {
+            return false;
+        };
+        if row
+            .state
+            .webxdc_mark_seen(row.account, &row.instance, last_serial)
+            .is_err()
+        {
+            tracing::warn!("mini app last seen serial could not be saved");
         }
+        tokio::task::spawn_blocking(move || {
+            if row.state.yapp_store_accepted().is_err() {
+                tracing::warn!("a closed Yapp's last updates wait in memory");
+            }
+            !row.close()
+        })
+        .await
+        .unwrap_or(true)
     }
 
     async fn close_locked(&self, app: &AppHandle) -> WebxdcStatus {
@@ -612,6 +638,19 @@ impl RunnerSlot {
         }
     }
 
+    /// The view open for `instance`, an app room's, and the pin its page runs.
+    pub(crate) fn open_pin(&self, instance: &str) -> Option<OpenPin> {
+        let host = lock_host(&self.host);
+        let meta = host
+            .meta
+            .as_ref()
+            .filter(|meta| meta.instance == instance)?;
+        Some(OpenPin {
+            generation: meta.generation,
+            pin_operation_id: meta.pin?,
+        })
+    }
+
     /// What the watchdog reads of the view open for `instance`, or `None` once another view or
     /// none is open.
     pub(crate) fn watch(&self, instance: &str) -> Option<WatchState> {
@@ -653,20 +692,17 @@ impl RunnerSlot {
         bridge.video_session.as_deref() == Some(session)
     }
 
-    /// Keep the phone picker reserved through decoding and script delivery.
-    pub(crate) fn import_delivery(&self, instance: &str, id: &str) -> Option<impl Drop + use<>> {
-        struct Delivery(Arc<Mutex<BridgeState>>, String);
-        impl Drop for Delivery {
-            fn drop(&mut self) {
-                lock_bridge(&self.0).take_import(&self.1);
-            }
-        }
+    /// Keep the phone picker reserved through decoding and delivery.
+    pub(crate) fn import_delivery(&self, instance: &str, id: &str) -> Option<ImportDelivery> {
         let host = lock_host(&self.host);
         if host.meta.as_ref()?.instance != instance || !lock_bridge(&host.bridge).start_delivery(id)
         {
             return None;
         }
-        Some(Delivery(Arc::clone(&host.bridge), id.to_owned()))
+        Some(ImportDelivery {
+            bridge: Arc::clone(&host.bridge),
+            id: id.to_owned(),
+        })
     }
 
     /// Set the native view's visibility and answer what took effect: the
@@ -720,7 +756,7 @@ impl RunnerSlot {
         let _delivery = self.delivery.lock().await;
         let mut generation: Option<u64> = None;
         loop {
-            let scripts = {
+            let (scripts, last, asked) = {
                 let host = lock_host(&self.host);
                 let Some(meta) = host.meta.as_ref() else {
                     return Ok(());
@@ -743,9 +779,10 @@ impl RunnerSlot {
                 // One stored row that is not JSON must not wedge every later
                 // update: skip it, count it and move past it.
                 let (delivered, skipped) = deliverable_updates(&updates);
+                let (listener, meta_asked) = (meta.listener, meta.asked);
                 let scripts = delivered
                     .iter()
-                    .map(BridgeState::delivery_script)
+                    .map(|update| BridgeState::delivery_script(update, listener))
                     .collect::<Vec<_>>();
                 if skipped > 0 {
                     let mut bridge = lock_bridge(&host.bridge);
@@ -758,9 +795,8 @@ impl RunnerSlot {
                     .map(|update| update.serial)
                     .filter(|last| *last > meta.last_serial);
                 drop(host);
-                (scripts, last)
+                (scripts, last, meta_asked)
             };
-            let (scripts, last) = scripts;
             // A batch of only malformed rows still advances past them.
             if last.is_none() {
                 return Ok(());
@@ -771,6 +807,9 @@ impl RunnerSlot {
             for script in scripts {
                 if !self.delivery_allowed(notice.account, &instance, current_generation) {
                     return Ok(());
+                }
+                if self.replays_asked() != Some(asked) {
+                    break;
                 }
                 evaluate(script).await?;
                 if !self.delivery_allowed(notice.account, &instance, current_generation) {
@@ -786,6 +825,10 @@ impl RunnerSlot {
                     || !delivery_ready(meta, notice.account, &instance)
                 {
                     return Ok(());
+                }
+                // A newer listener asked from a serial of its own: go on from there.
+                if meta.asked != asked {
+                    continue;
                 }
                 meta.last_serial = last;
                 let account = meta.account;
@@ -805,21 +848,43 @@ impl RunnerSlot {
         })
     }
 
-    /// The page of the open view asked for its tail after `after` (its first
-    /// `setUpdateListener`). Only the first ask counts; a later one, or one for
-    /// another view, changes nothing. Returns whether delivery should start.
-    pub(crate) fn start_replay(&self, account: AccountId, instance: &str, after: u64) -> bool {
+    /// How many times the open view's pages asked for a replay.
+    fn replays_asked(&self) -> Option<u64> {
+        lock_host(&self.host).meta.as_ref().map(|meta| meta.asked)
+    }
+
+    /// The page of the open view set the listener `listener` and asked for the updates after
+    /// `after`: delivery goes on from there, for that listener alone. An ask for another view
+    /// changes nothing. Returns whether a delivery pass should start; one that has not begun yet
+    /// takes this ask too.
+    pub(crate) fn start_replay(
+        &self,
+        account: AccountId,
+        instance: &str,
+        after: u64,
+        listener: u64,
+    ) -> bool {
         let mut host = lock_host(&self.host);
         match host.meta.as_mut() {
-            Some(meta)
-                if meta.account == account && meta.instance == instance && !meta.replaying =>
-            {
+            Some(meta) if meta.account == account && meta.instance == instance => {
                 meta.replaying = true;
                 meta.last_serial = after;
-                true
+                meta.listener = listener;
+                meta.asked += 1;
+                !self.replay_waits.swap(true, Ordering::SeqCst)
             }
             _ => false,
         }
+    }
+
+    /// Runs the delivery pass [`Self::start_replay`] asked for.
+    pub(crate) async fn replay(
+        &self,
+        app: &AppHandle,
+        state: &Arc<DesktopState>,
+    ) -> Result<(), String> {
+        self.replay_waits.store(false, Ordering::SeqCst);
+        self.deliver_all_pending(app, state).await
     }
 
     /// After a lagged notice: deliver for whichever instance is open.
@@ -1019,6 +1084,8 @@ struct BuildMeta {
     view_url: String,
     realtime: Arc<RealtimeLink>,
     chat_lock: hub_store::ChatLockTarget,
+    save: Arc<bridge::SaveSchedule>,
+    pin: Option<hub_core::ids::RoomOperationId>,
 }
 
 /// The host metadata for one view, from the request and the engine's answers.
@@ -1048,6 +1115,10 @@ fn open_meta(meta: BuildMeta, facts: ViewFacts) -> OpenMeta {
         refused_downloads: Vec::new(),
         last_serial: 0,
         replaying: false,
+        listener: 0,
+        asked: 0,
+        save: meta.save,
+        pin: meta.pin,
         realtime: meta.realtime,
         generation: NEXT_VIEW_GENERATION.fetch_add(1, Ordering::Relaxed),
         chat_lock: meta.chat_lock,
@@ -1099,6 +1170,25 @@ fn install_meta(host: &Mutex<HostState>, bridge: Arc<Mutex<BridgeState>>, mut me
         update(&mut meta);
     }
     host.meta = Some(meta);
+}
+
+/// One open view of an app room and the pin it was opened under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct OpenPin {
+    generation: u64,
+    pub(crate) pin_operation_id: hub_core::ids::RoomOperationId,
+}
+
+/// One claimed `importFiles` answer: the request stays reserved until this is dropped.
+pub(crate) struct ImportDelivery {
+    pub(crate) bridge: Arc<Mutex<BridgeState>>,
+    id: String,
+}
+
+impl Drop for ImportDelivery {
+    fn drop(&mut self) {
+        lock_bridge(&self.bridge).take_import(&self.id);
+    }
 }
 
 /// The watchdog's view of one open Yapp.
@@ -1303,6 +1393,10 @@ mod tests {
                 refused_downloads: Vec::new(),
                 last_serial: 0,
                 replaying: false,
+                listener: 0,
+                asked: 0,
+                save: Arc::default(),
+                pin: None,
                 realtime: Arc::new(RealtimeLink::default()),
                 generation: 1,
                 chat_lock: hub_store::ChatLockTarget::dm(AccountId::from_bytes([8; 32])),
@@ -1404,6 +1498,10 @@ mod tests {
             refused_downloads: Vec::new(),
             last_serial: 0,
             replaying: true,
+            listener: 0,
+            asked: 0,
+            save: Arc::default(),
+            pin: None,
             realtime: Arc::new(RealtimeLink::default()),
             generation: 2,
             chat_lock: hub_store::ChatLockTarget::dm(peer),
@@ -1457,6 +1555,101 @@ mod tests {
             );
             assert_eq!(lock_bridge(&host.bridge).delivered, 1);
         }
+    }
+
+    /// A page that sets its listener again gets the stored updates after its own serial, in order
+    /// and once, even while a pass for the listener before is under way; every delivery names the
+    /// listener it is for, so the page drops what was on its way.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_later_listener_replays_from_its_own_serial() {
+        let (mut meta, _directory) = test_open_meta();
+        let state = Arc::clone(&meta.state);
+        let (account, peer) = (meta.account, AccountId::from_bytes([8; 32]));
+        let salt = [9_u8; 32];
+        let instance = hub_core::webxdc::dm_instance_id(account, peer, &salt);
+        meta.instance = hub_app::webxdc::encode_instance_hex(&instance);
+        let record = hub_store::WebxdcInstance {
+            account,
+            instance,
+            created_by: account,
+            place: hub_store::WebxdcPlace::Dm {
+                peer,
+                message_delivery_id: hub_core::ids::DeliveryId::from_bytes([0x12; 16]),
+            },
+            salt,
+            manifest_name: "Test app".to_owned(),
+            icon_hash: None,
+            bundle_hash: [0x15; 32],
+            bundle: hub_store::WebxdcBundleRef {
+                content_id: hub_core::ids::ContentId::from_bytes([0x13; 32]),
+                ciphertext_blob_hash: hub_core::ids::CiphertextBlobHash::from_bytes([0x14; 32]),
+                ciphertext_bytes: 2,
+                plaintext_bytes: 1,
+                file_name: "app.xdc".to_owned(),
+                media_type: "application/x-webxdc".to_owned(),
+            },
+            next_sequence: 1,
+            next_serial: 1,
+            dropped_updates: 0,
+            last_seen_serial: 0,
+            created_at_ms: 1,
+            mode: Default::default(),
+        };
+        let store = state.store_for_test();
+        store
+            .webxdc_state()
+            .insert_instance(&meta.key, &record)
+            .unwrap();
+        for serial in 1..=3_u64 {
+            store
+                .webxdc_state()
+                .append_update(
+                    &meta.key,
+                    account,
+                    &instance,
+                    peer,
+                    hub_core::ids::DeviceId::from_bytes([0x21; 32]),
+                    serial,
+                    format!(r#"{{"n":{serial}}}"#).into_bytes(),
+                    String::new(),
+                    Vec::new(),
+                    1_000 + serial,
+                    Some(1_000 + serial),
+                )
+                .unwrap();
+        }
+        let hex = meta.instance.clone();
+        let slot = RunnerSlot::default();
+        install_meta(
+            &slot.host,
+            Arc::new(Mutex::new(BridgeState::default())),
+            meta,
+        );
+        assert!(slot.start_replay(account, &hex, 0, 1));
+        let scripts = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+        slot.deliver_pending_with(&state, WebxdcUpdateNotice { account, instance }, |script| {
+            let (body, listener) = script
+                .trim_end_matches(");")
+                .rsplit_once(", ")
+                .expect("a delivery names its listener");
+            let update: serde_json::Value =
+                serde_json::from_str(body.split_once('(').unwrap().1).unwrap();
+            let serial = update["serial"].as_u64().unwrap();
+            let mut scripts = scripts.lock().unwrap();
+            scripts.push((listener.parse().unwrap(), serial));
+            // The page sets a second listener after the first update reached it.
+            if scripts.len() == 1 {
+                assert!(
+                    !slot.start_replay(account, &hex, 1, 2),
+                    "the pass asked for before has not begun and takes this ask"
+                );
+            }
+            async { Ok::<(), String>(()) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(*scripts.lock().unwrap(), vec![(1, 1), (2, 2), (2, 3)]);
+        assert_eq!(slot.status().last_serial, 3);
     }
 
     /// A blocked native evaluation must not keep delivering once the view is hidden or its
@@ -1558,6 +1751,10 @@ mod tests {
                 refused_downloads: Vec::new(),
                 last_serial: 0,
                 replaying: true,
+                listener: 0,
+                asked: 0,
+                save: Arc::default(),
+                pin: None,
                 realtime: Arc::new(RealtimeLink::default()),
                 generation: 3,
                 chat_lock: hub_store::ChatLockTarget::dm(peer),

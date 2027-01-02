@@ -212,6 +212,7 @@ pub use packet::{
 };
 mod content;
 mod storage;
+mod yapp_outgoing;
 mod yapp_storage;
 pub use content::{
     ContentCacheClearedResponse, ContentCacheUsageResponse, ContentResourcePolicyInput,
@@ -422,7 +423,7 @@ mod webxdc_catalog;
 mod webxdc_realtime_live;
 use webxdc_catalog::DesktopWebxdcCatalog;
 pub(crate) mod webxdc;
-mod webxdc_durability;
+pub(crate) mod webxdc_durability;
 use push_settings::DesktopPushSettings;
 pub use push_settings::PushSettingsResponse;
 mod short_codes;
@@ -840,6 +841,8 @@ pub struct DesktopState {
     /// The effective storage quota agreed to for each Yapp bundle
     /// (`state/yapp_storage.rs`).
     yapp_storage: yapp_storage::DesktopYappStorage,
+    /// What this account's Yapps still have to send (`state/yapp_outgoing.rs`).
+    yapp_outgoing: yapp_outgoing::YappOutgoing,
     /// Yapp permissions and device-local reminders (`webxdc/notify.rs`).
     yapp_notify: Arc<crate::yapp_notify::YappNotifyStore>,
     /// This account's sticker catalog consent and generation (see
@@ -2589,6 +2592,7 @@ impl DesktopState {
             push_settings,
             webxdc_catalog,
             yapp_storage,
+            yapp_outgoing: yapp_outgoing::YappOutgoing::default(),
             yapp_notify,
             sticker_catalog,
             backup_production,

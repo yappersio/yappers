@@ -84,6 +84,7 @@ fn pin_request(bytes: &[u8], message: RoomOperationId, reset_state: bool) -> Cha
         icon_hash: None,
         reset_state,
         carry: None,
+        replaces: None,
     }
 }
 

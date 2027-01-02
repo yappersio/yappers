@@ -497,8 +497,8 @@ pub use friend_packet_authoring::{FriendPacketAuthoring, FriendPacketAuthoringEr
 pub use friend_packet_ingress::{FriendPacketIngress, FriendPacketIngressError};
 pub use friend_packet_outbound::{
     FriendPacketDelivery, FriendPacketOutboundError, enqueue_friend_packet_completing_send,
-    enqueue_friend_packet_for_retry, enqueue_friend_packet_owing_poll, retry_friend_deliveries,
-    send_friend_packet,
+    enqueue_friend_packet_for_retry, enqueue_friend_packet_owing_poll, enqueue_owed_app_update,
+    retry_friend_deliveries, send_friend_packet,
 };
 pub use friend_private_decision::{
     FriendBlockOutcome, FriendPrivateDecisionAuthoring, FriendPrivateDecisionError,
@@ -669,9 +669,9 @@ pub use scoped_room::{
 pub use scoped_room::{
     AppCarryRequest, BOT_INTERACTION_TIMEOUT_MS, BotCallWaiter, BotHostDeclarations, BotHostStatus,
     BotInteractionEvent, BotInteractionEventKind, BotInteractionOutcome, BotMethodCounts,
-    BotReplyAnswer, ChannelAppCarryFiles, ChannelAppPin, ChannelAppPinRequest, ChannelAppSync,
-    EstablishedScopedSession, HostValueKind, JoinWorkError, MAX_SCOPED_CHANNEL_UNREAD_COUNT,
-    MAX_SCOPED_MESSAGE_PAGE_MESSAGES, MAX_SCOPED_MESSAGE_REACTORS,
+    BotReplyAnswer, ChannelAppCarry, ChannelAppCarryFiles, ChannelAppPin, ChannelAppPinRequest,
+    ChannelAppSync, EstablishedScopedSession, HostValueKind, JoinWorkError,
+    MAX_SCOPED_CHANNEL_UNREAD_COUNT, MAX_SCOPED_MESSAGE_PAGE_MESSAGES, MAX_SCOPED_MESSAGE_REACTORS,
     MAX_SCOPED_MESSAGE_SEARCH_PAGE_RESULTS, MAX_SCOPED_PINNED_PAGE_MESSAGES,
     MAX_SCOPED_POLL_VOTERS, MAX_SCOPED_REACTION_CHIPS, MY_YAPPS_PAGE, MY_YAPPS_SCAN_BUDGET,
     MyYappPlace, MyYappSession, MyYappsPage, SCOPED_ATTACHMENT_MAX_FILE_BYTES,

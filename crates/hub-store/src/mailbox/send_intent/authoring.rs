@@ -109,6 +109,43 @@ impl MailboxRepository<'_> {
                 mailbox,
                 None,
                 None,
+                None,
+                entropy,
+                build,
+            )
+            .map_err(|error| MailboxError::Outbox(Box::new(error)))
+    }
+    /// Commits the friend packet of a stored mini app update and settles the packet the update
+    /// owes, in one write. [`crate::OutboxStoreError::AppUpdateSettled`] when it is queued
+    /// already; nothing is written then.
+    #[allow(clippy::too_many_arguments)]
+    pub fn author_and_enqueue_owed_app_update<E, F>(
+        &self,
+        sender: crate::SenderSelector,
+        peer: AccountId,
+        expected_frontier: &[GovernanceOpId],
+        mailbox: PacketSendOptions,
+        owed: &crate::WebxdcOwedPacket,
+        entropy: &mut E,
+        build: F,
+    ) -> MailboxResult<crate::OutboxDelivery>
+    where
+        E: EntropySource,
+        F: FnMut(
+            crate::OutboxAllocation,
+            &mut E,
+        ) -> Result<(PacketEnvelope, Vec<u8>), crate::OutboxStoreError>,
+    {
+        self.store
+            .outbox()
+            .enqueue_mailbox_packet(
+                sender,
+                peer,
+                expected_frontier,
+                mailbox,
+                None,
+                None,
+                Some(owed),
                 entropy,
                 build,
             )
@@ -142,6 +179,7 @@ impl MailboxRepository<'_> {
                 mailbox,
                 None,
                 Some(crate::DmHistoryShareCommit::Request(request)),
+                None,
                 entropy,
                 build,
             )
@@ -175,6 +213,7 @@ impl MailboxRepository<'_> {
                 mailbox,
                 None,
                 Some(crate::DmHistoryShareCommit::Approval(approval)),
+                None,
                 entropy,
                 build,
             )
@@ -207,6 +246,7 @@ impl MailboxRepository<'_> {
                 expected_frontier,
                 mailbox,
                 Some(publication),
+                None,
                 None,
                 entropy,
                 build,
