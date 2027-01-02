@@ -24,7 +24,7 @@ const PEER = "b".repeat(64);
 const ROOM = "c".repeat(64);
 const CHANNEL = "d".repeat(64);
 const OPERATION = "e".repeat(64);
-const SOURCE = { appId: "checklist", version: "1.2.0", sha256: "f".repeat(64), keyFingerprint: "b3c9" };
+const SOURCE = { appId: "checklist", version: "1.2.0", sha256: "f".repeat(64), keyFingerprint: "b3c9", bundleHash: "e".repeat(64) };
 
 function channelInstance(instance: string, summary: string): WebxdcChannelInstance {
   return {

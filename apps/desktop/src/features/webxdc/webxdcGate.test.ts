@@ -4,6 +4,7 @@ import type { DmAttachmentSnapshot } from "../../bridge/backend";
 import { memoryStorage } from "../../test/scopedStorage";
 import { decideWebxdcGate, decideWebxdcQuota, permissionsToAsk, webxdcPhraseMatches } from "./webxdcGate";
 import {
+  acceptWebxdcQuota,
   answerWebxdcPermissions,
   cancelWebxdcGate,
   requestWebxdcOpen,
@@ -18,6 +19,9 @@ const bridge = vi.hoisted(() => ({
   permissions: [] as string[],
   state: "prompt",
   answers: [] as Array<[string, string, boolean]>,
+  /** Holds the host's permission and quota writes until it settles. */
+  hold: null as Promise<void> | null,
+  quotas: 0,
 }));
 
 vi.mock("../../bridge/webxdcBridge", async (importOriginal) => ({
@@ -29,11 +33,13 @@ vi.mock("../../bridge/webxdcBridge", async (importOriginal) => ({
   webxdcPermissions: async () => ({ notifications: bridge.state }),
   answerWebxdcPermission: async (hash: string, permission: string, allow: boolean) => {
     bridge.answers.push([hash, permission, allow]);
+    await bridge.hold;
     bridge.state = allow ? "granted" : "denied";
     return { notifications: bridge.state };
   },
+  answerYappStorageQuota: async () => { bridge.quotas += 1; await bridge.hold; },
 }));
-import { createWebxdcTrust, parseWebxdcTrust } from "./webxdcTrust";
+import { createWebxdcTrust, parseWebxdcTrust, webxdcTrust } from "./webxdcTrust";
 
 const HASH = "a".repeat(64);
 const OTHER_HASH = "b".repeat(64);
@@ -326,5 +332,80 @@ describe("the permission step", () => {
     expect(takePendingOpen("d".repeat(32), 2_000)).toBe(false);
     requestWebxdcOpenFromReminder("d".repeat(32), 1_000);
     expect(takePendingOpen("d".repeat(32), 1_000 + 61_000)).toBe(false);
+  });
+});
+
+describe("one open at a time", () => {
+  const other: WebxdcOpenRequest = { ...request, instance: { ...request.instance, instance: "9".repeat(32), bundleHash: OTHER_HASH } } as WebxdcOpenRequest;
+  const running = () => webxdcStore.getState().runner?.instance.instance ?? null;
+  const settled = async () => { for (let turn = 0; turn < 20; turn += 1) await Promise.resolve(); };
+  let release: () => void;
+
+  beforeEach(() => {
+    cancelWebxdcGate();
+    webxdcStore.setState({ runner: null, gate: null });
+    bridge.permissions = [];
+    bridge.state = "granted";
+    bridge.answers = [];
+    bridge.quotas = 0;
+    bridge.hold = new Promise((resolve) => { release = resolve; });
+  });
+
+  const gates = {
+    permission: () => {
+      webxdcStore.setState({ gate: { request, step: "permission", changed: false, official: false, permissions: ["notifications"] } });
+      return answerWebxdcPermissions(true);
+    },
+    quota: () => {
+      webxdcStore.setState({ gate: { request, step: "storage", changed: false, official: false, quota: { previousBytes: 0, nowBytes: 1_000 } } });
+      return acceptWebxdcQuota();
+    },
+  };
+
+  it.each(["permission", "quota"] as const)("a late %s answer leaves a newer app open", async (step) => {
+    const answering = gates[step]();
+    webxdcStore.setState({ gate: { request: other, step: "trust", changed: false, official: false } });
+    trustWebxdcApp();
+    await settled();
+    expect(running()).toBe(other.instance.instance);
+    release();
+    await answering;
+    await settled();
+    expect(running()).toBe(other.instance.instance);
+  });
+
+  it.each(["permission", "quota"] as const)("a late %s answer leaves a newer question standing", async (step) => {
+    const answering = gates[step]();
+    const unknown = { ...other, instance: { ...other.instance, bundleHash: "7".repeat(64) } } as WebxdcOpenRequest;
+    requestWebxdcOpen(unknown);
+    expect(webxdcStore.getState().gate?.request).toBe(unknown);
+    release();
+    await answering;
+    await settled();
+    expect(webxdcStore.getState().gate?.request).toBe(unknown);
+    expect(running()).toBeNull();
+  });
+
+  it.each(["permission", "quota"] as const)("a %s answer opens nothing after a cancel, and is given once", async (step) => {
+    const answering = gates[step]();
+    await (step === "quota" ? acceptWebxdcQuota() : answerWebxdcPermissions(true));
+    expect(step === "quota" ? bridge.quotas : bridge.answers.length).toBe(1);
+    cancelWebxdcGate();
+    release();
+    await answering;
+    await settled();
+    expect(running()).toBeNull();
+    expect(webxdcStore.getState().gate).toBeNull();
+  });
+
+  it("a newer choice takes an older question's place", async () => {
+    vi.spyOn(webxdcTrust, "introAccepted").mockReturnValue(true);
+    vi.spyOn(webxdcTrust, "isTrusted").mockImplementation((hash) => hash === OTHER_HASH);
+    webxdcStore.setState({ gate: { request, step: "trust", changed: false, official: false } });
+    requestWebxdcOpen(other);
+    await settled();
+    expect(webxdcStore.getState().gate).toBeNull();
+    expect(running()).toBe(other.instance.instance);
+    vi.restoreAllMocks();
   });
 });

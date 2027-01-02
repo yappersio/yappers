@@ -82,6 +82,7 @@ export function YappPickerView({
   function drop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
     setDragging(false);
+    if (blocked) return;
     const dropped = Array.from(event.dataTransfer.files)
       .find((candidate) => candidate.name.toLowerCase().endsWith(".xdc"));
     if (dropped !== undefined) void model.pickFile(dropped);
@@ -91,7 +92,7 @@ export function YappPickerView({
     const input = event.currentTarget;
     const picked = input.files?.[0];
     input.value = "";
-    if (picked !== undefined) void model.pickFile(picked);
+    if (picked !== undefined && !blocked) void model.pickFile(picked);
   }
 
   /** Rows in the loaded list's geometry, so the pane holds its height while My Yapps loads. */
@@ -234,8 +235,8 @@ export function YappPickerView({
           </li>
         </ul>
         <div {...scope("drop")} data-state={dragging ? "over" : undefined}
-          onDragEnter={(event) => { event.preventDefault(); setDragging(true); }}
-          onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; }}
+          onDragEnter={(event) => { event.preventDefault(); setDragging(!blocked); }}
+          onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = blocked ? "none" : "copy"; }}
           onDragLeave={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
           }}

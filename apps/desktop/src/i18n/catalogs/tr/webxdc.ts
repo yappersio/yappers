@@ -153,6 +153,7 @@ export const webxdcMessages = {
   roomEmptyTitle: "Bu odada henüz uygulama yok",
   roomEmptyLine: "Uygulama kurabilen biri, buradaki herkesin çalıştıracağı uygulamayı seçer.",
   roomEmptyInstallerLine: "Bu odadaki herkesin çalıştıracağı uygulamayı seç.",
+  roomFailedTitle: "Bu oda yüklenemedi",
   roomWaitingTitle: "Uygulama geliyor",
   roomWaitingLine: "Uygulamanın dosyası henüz bu cihaza ulaşmadı. Odayla birlikte gelir.",
   roomStart: "Başlat",

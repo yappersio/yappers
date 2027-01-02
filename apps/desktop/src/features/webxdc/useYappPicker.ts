@@ -3,6 +3,7 @@
 // GitHub notice. The picker only chooses a bundle; sending it into a chat or pinning it into a
 // room stays with the caller. The catalog is never fetched before the person asks for it.
 
+import type { VerifiedCatalogSource } from "./catalogSources";
 import { refreshSavedYapps } from "./saveToMyYapps";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -37,12 +38,7 @@ export interface YappPick {
   fileName: string;
   bytes: Uint8Array;
   /** Set when the choice came from the signed catalog, so App info can name its source later. */
-  catalog: {
-    appId: string;
-    version: string;
-    sha256: string;
-    keyFingerprint: string;
-  } | null;
+  catalog: VerifiedCatalogSource | null;
 }
 
 export type YappPickerSource = "official" | "mine" | "catalog";
@@ -77,11 +73,14 @@ export async function catalogYappPick(
     name,
     fileName: kept.fileName,
     bytes,
-    catalog: {
+    // The host adds from the catalog it verified last: another version than the one shown here is
+    // not the bundle this entry's checksum belongs to.
+    catalog: kept.version !== null && kept.version !== app.version ? null : {
       appId: app.id,
-      version: kept.version ?? app.version,
+      version: app.version,
       sha256: app.sha256,
       keyFingerprint: catalog.keyFingerprint,
+      bundleHash: kept.id,
     },
   };
 }
@@ -130,6 +129,16 @@ export function useYappPicker({ onPick, source }: {
     void reload();
   }, [reload]);
 
+  // A picker that is gone hands nothing on: what it was still preparing ends with it.
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = true;
+    return () => { shown.current = false; };
+  }, []);
+  async function handOn(pick: YappPick) {
+    if (shown.current) await onPick(pick);
+  }
+
   async function run(task: () => Promise<void>) {
     setBusy(true);
     setError(null);
@@ -152,7 +161,7 @@ export function useYappPicker({ onPick, source }: {
 
   async function pickKept(key: string, id: string, name: string, fileName: string) {
     await run(async () => {
-      await onPick(await keptYappPick(key, id, name, fileName));
+      await handOn(await keptYappPick(key, id, name, fileName));
     });
   }
 
@@ -191,7 +200,7 @@ export function useYappPicker({ onPick, source }: {
     await run(async () => {
       const picked = await fileYappPick(file);
       await reload();
-      await onPick(picked);
+      await handOn(picked);
     });
   }
 
@@ -251,7 +260,7 @@ export function useYappPicker({ onPick, source }: {
       const picked = await catalogYappPick(app, catalog, catalogText(app.name));
       await reload();
       setStep({ kind: "sources" });
-      await onPick(picked);
+      await handOn(picked);
     });
   }
 

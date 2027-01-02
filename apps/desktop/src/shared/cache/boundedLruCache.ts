@@ -25,6 +25,11 @@ export class BoundedLruCache<V> {
     return this.totalBytes;
   }
 
+  /** The keys held, in recency order. */
+  keys(): string[] {
+    return [...this.entries.keys()];
+  }
+
   get(key: string): V | undefined {
     const entry = this.entries.get(key);
     if (entry === undefined) return undefined;

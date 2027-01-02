@@ -8,6 +8,7 @@ import { UpdateYappersButton } from "../updates/UpdateYappersButton";
 import { useEffect, type ReactNode } from "react";
 
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
+import { commandErrorMessage } from "../../i18n/commandErrors";
 import { formatDateTime } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -21,8 +22,10 @@ import { PendingReminderOpen } from "./PendingReminderOpen";
 import { closeWebxdcRunner } from "./webxdcRunner";
 import {
   appRoomInstance,
+  appRoomKey,
   openWebxdcAdd,
   requestWebxdcOpen,
+  retryAppRoom,
   useAppRoom,
   useWebxdcStore,
   type WebxdcChat,
@@ -61,10 +64,11 @@ export function WebxdcAppRoom({
   /** The room's own chat (#214), shown beside the running Yapp; `null` while it is off. */
   chat: ReactNode | null;
 }) {
-  const { messages, localeTag } = useI18n();
+  const { messages, locale, localeTag } = useI18n();
   const text = messages.webxdc;
   const confirm = useConfirm();
   const room = useAppRoom(roomId, channelId, version);
+  const failure = useWebxdcStore((state) => state.appRoomErrors.get(appRoomKey(roomId, channelId)));
   const available = useWebxdcStore((state) => state.available);
   const runner = useWebxdcStore((state) => state.runner);
   const chat: WebxdcChat = { kind: "room", roomId, channelId, name: channelName };
@@ -74,6 +78,16 @@ export function WebxdcAppRoom({
     setAppRoomHasChat(chatLayoutKey(chat), hasChat);
   }, [chat.roomId, chat.channelId, hasChat]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  if (room === undefined && failure !== undefined) {
+    return (
+      <section {...scope("root")} data-state="failed" role="alert">
+        <HubEmptyState art={<WebxdcAppIcon />} size="page" title={text.roomFailedTitle}
+          description={commandErrorMessage(locale, failure)}
+          actions={<HubButton variant="primary" onClick={() => retryAppRoom(roomId, channelId)}>{messages.common.retry}</HubButton>}
+        />
+      </section>
+    );
+  }
   if (room === undefined) {
     return <section {...scope("root")}><HubLoading size="panel" label={messages.common.loading} /></section>;
   }

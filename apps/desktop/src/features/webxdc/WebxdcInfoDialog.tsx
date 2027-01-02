@@ -37,7 +37,7 @@ export function WebxdcInfoDialog({ accountId, selfName }: { accountId: string; s
   const instance = useWebxdcStore(webxdcInfoInstance);
   if (info === null || instance === undefined) return null;
   const name = webxdcDisplayName(instance);
-  const source = catalogSourceOf(instance.instance);
+  const source = catalogSourceOf(instance);
   const bytes = (value: number) => formatBytes(value, localeTag, messages.common.units);
   const addedBy = instance.createdBy === accountId ? selfName : info.addedBy;
 

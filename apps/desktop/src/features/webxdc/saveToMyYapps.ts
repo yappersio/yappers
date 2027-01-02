@@ -90,11 +90,11 @@ export function saveYappState(ids: ReadonlySet<string> | null, bundleHash: strin
  * runs once more.
  */
 export async function saveToMyYapps(
-  instance: { instance: string },
+  instance: { instance: string; bundleHash: string },
   fetchBundle?: () => Promise<void>,
 ): Promise<MyYapp> {
   const account = currentAccount();
-  const save = () => myYappsSaveInstance(instance.instance, catalogSourceOf(instance.instance)?.appId ?? null);
+  const save = () => myYappsSaveInstance(instance.instance, catalogSourceOf(instance)?.appId ?? null);
   const yapp = await save().catch(async (error: unknown) => {
     if (fetchBundle === undefined || commandErrorCode(error) !== "webxdc_bundle_unavailable") throw error;
     await fetchBundle();

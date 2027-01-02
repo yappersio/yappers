@@ -87,9 +87,15 @@ interface PendingSetup {
 }
 
 export function WebxdcAddDialog() {
+  const chat = useWebxdcStore((state) => state.addTo);
+  const opening = useWebxdcStore((state) => state.addOpening);
+  return chat === null ? null : <AddDialog key={opening} target={chat} opening={opening} />;
+}
+
+/** One opening of Add app: closing it, or opening it for another chat, ends what it was preparing. */
+function AddDialog({ target, opening }: { target: WebxdcChat; opening: number }) {
   const { messages, locale } = useI18n();
   const text = messages.webxdc;
-  const chat = useWebxdcStore((state) => state.addTo);
   const source = useWebxdcStore((state) => state.addSource);
   const pin = useWebxdcStore((state) => state.addPin);
   const accountId = useWebxdcStore((state) => state.accountId);
@@ -97,14 +103,13 @@ export function WebxdcAddDialog() {
   const [selected, setSelected] = useState<YappPick | null>(null);
   const [setup, setSetup] = useState<PendingSetup | null>(null);
   const [error, setError] = useState<string | null>(null);
-  if (chat === null) return null;
-  const target = chat;
+  const current = () => {
+    const state = webxdcStore.getState();
+    return state.addTo !== null && state.addOpening === opening;
+  };
 
   function close() {
-    setSelected(null);
-    setSetup(null);
-    setError(null);
-    closeWebxdcAdd();
+    if (current()) closeWebxdcAdd();
   }
 
   async function send(picked: YappPick, values: YappSetupValues | null) {
@@ -125,6 +130,7 @@ export function WebxdcAddDialog() {
   async function pick(picked: YappPick) {
     setSelected(picked);
     const fields = await webxdcBundleSetup(picked.bytes);
+    if (!current()) return;
     if (fields.length === 0) {
       await send(picked, null);
       return;

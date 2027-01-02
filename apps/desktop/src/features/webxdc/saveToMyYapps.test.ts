@@ -54,11 +54,11 @@ describe("Save to My Yapps", () => {
   it("passes the catalog entry this device noted, and none for a sent file", async () => {
     vi.mocked(catalogSourceOf).mockReturnValueOnce({ appId: "checklist", version: "1.2.0", sha256: "f".repeat(64), keyFingerprint: "k" });
     vi.mocked(myYappsSaveInstance).mockResolvedValue(yapp(HASH, "catalog"));
-    await saveToMyYapps({ instance: "inst-1" });
+    await saveToMyYapps({ instance: "inst-1", bundleHash: "b".repeat(64) });
     expect(myYappsSaveInstance).toHaveBeenLastCalledWith("inst-1", "checklist");
     vi.mocked(catalogSourceOf).mockReturnValueOnce(null);
     vi.mocked(myYappsSaveInstance).mockResolvedValue(yapp("b".repeat(64), "file"));
-    await saveToMyYapps({ instance: "inst-2" });
+    await saveToMyYapps({ instance: "inst-2", bundleHash: "b".repeat(64) });
     expect(myYappsSaveInstance).toHaveBeenLastCalledWith("inst-2", null);
   });
 
@@ -68,7 +68,7 @@ describe("Save to My Yapps", () => {
       .mockRejectedValueOnce({ code: "webxdc_bundle_unavailable" })
       .mockResolvedValueOnce(yapp(HASH, "file"));
     const fetchBundle = vi.fn(async () => undefined);
-    await expect(saveToMyYapps({ instance: "inst-3" }, fetchBundle)).resolves.toMatchObject({ id: HASH });
+    await expect(saveToMyYapps({ instance: "inst-3", bundleHash: "b".repeat(64) }, fetchBundle)).resolves.toMatchObject({ id: HASH });
     expect(fetchBundle).toHaveBeenCalledTimes(1);
     expect(myYappsSaveInstance).toHaveBeenCalledTimes(2);
   });
@@ -77,11 +77,11 @@ describe("Save to My Yapps", () => {
     vi.mocked(catalogSourceOf).mockReturnValue(null);
     const fetchBundle = vi.fn(async () => undefined);
     vi.mocked(myYappsSaveInstance).mockRejectedValueOnce({ code: "chat_locked" });
-    await expect(saveToMyYapps({ instance: "inst-4" }, fetchBundle)).rejects.toMatchObject({ code: "chat_locked" });
+    await expect(saveToMyYapps({ instance: "inst-4", bundleHash: "b".repeat(64) }, fetchBundle)).rejects.toMatchObject({ code: "chat_locked" });
     expect(fetchBundle).not.toHaveBeenCalled();
     vi.mocked(myYappsSaveInstance).mockRejectedValueOnce({ code: "webxdc_bundle_unavailable" });
     const failing = vi.fn(async () => { throw { code: "attachment_unreachable" }; });
-    await expect(saveToMyYapps({ instance: "inst-4" }, failing)).rejects.toMatchObject({ code: "attachment_unreachable" });
+    await expect(saveToMyYapps({ instance: "inst-4", bundleHash: "b".repeat(64) }, failing)).rejects.toMatchObject({ code: "attachment_unreachable" });
   });
 
   it("keeps each account's ids apart and reads them again after a switch", async () => {

@@ -4,6 +4,7 @@
 import type { ConversationMessageSnapshot } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { BoundedLruCache } from "../../shared/cache/boundedLruCache";
+import { chatLockHiddenFor, chatLockStore } from "../chatLock/chatLockStore";
 
 export const PINNED_YAPPS_CACHE_MAX_ENTRIES = 16;
 export const PINNED_YAPPS_CACHE_MAX_BYTES = 512 * 1024;
@@ -27,15 +28,22 @@ export function dmPinnedPage(peerAccountId: string): readonly ConversationMessag
 }
 
 export function rememberDmPinnedPage(peerAccountId: string, messages: readonly ConversationMessageSnapshot[]): void {
-  dmPages.set(peerAccountId, messages);
+  if (!chatLockHiddenFor(chatLockStore.getState(), `dm:${peerAccountId}`)) dmPages.set(peerAccountId, messages);
 }
 
 export function channelPinnedPage(key: string): readonly ScopedMessage[] | undefined {
   return channelPages.get(key);
 }
 
+/** `key` is `<room>:<channel>`. */
 export function rememberChannelPinnedPage(key: string, messages: readonly ScopedMessage[]): void {
-  channelPages.set(key, messages);
+  if (!chatLockHiddenFor(chatLockStore.getState(), `group:${key.split(":", 1)[0]!}`)) channelPages.set(key, messages);
+}
+
+/** Forgets the pages of the chats being locked: DMs by peer, groups by room. */
+export function forgetPinnedPages(peers: ReadonlySet<string>, rooms: ReadonlySet<string>): void {
+  for (const peer of peers) dmPages.delete(peer);
+  for (const key of channelPages.keys()) if (rooms.has(key.split(":", 1)[0]!)) channelPages.delete(key);
 }
 
 /** Forgets every pinned page (an account change, or a test). */

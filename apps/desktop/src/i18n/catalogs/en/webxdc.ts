@@ -154,6 +154,7 @@ export const webxdcMessages = {
   roomEmptyTitle: "No app in this room yet",
   roomEmptyLine: "Someone who can install apps chooses the app everyone here runs.",
   roomEmptyInstallerLine: "Choose the app everyone in this room runs.",
+  roomFailedTitle: "Couldn't load this room",
   roomWaitingTitle: "Getting the app",
   roomWaitingLine: "The app's file hasn't reached this device yet. It arrives with the room.",
   roomStart: "Start",

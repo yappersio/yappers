@@ -8,10 +8,12 @@ import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 
 import type { DmAttachmentSnapshot } from "../../bridge/backend";
+import { commandErrorCode } from "../../bridge/commandErrors";
 import { listenMyYappsChanged } from "../../bridge/myYappSessionsBridge";
 import { listenForInvalidations, type AppInvalidatedEvent } from "../../bridge/stateEvents";
 import type { ScopedMessageAttachment } from "../../bridge/scopedMessageDto";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { chatLockHiddenFor, chatLockStore } from "../chatLock/chatLockStore";
 import type { ChatKey } from "../groups/chatModel";
 import {
   answerWebxdcPermission,
@@ -55,6 +57,11 @@ export interface WebxdcPinOptions {
 /** The chat-lock key of `chat` (`chatLockStore`): the DM, or the channel's Space or group. */
 export function webxdcChatLockKey(chat: WebxdcChat): ChatKey {
   return chat.kind === "dm" ? `dm:${chat.peerAccountId}` : `group:${chat.roomId}`;
+}
+
+/** Whether the chat is behind its lock now: an answer read before the lock is not kept. */
+function chatHidden(key: ChatKey): boolean {
+  return chatLockHiddenFor(chatLockStore.getState(), key);
 }
 
 /** `stopped`: the host closed a Yapp that stopped responding (a loop, a crash); Reload opens it again. */
@@ -122,12 +129,16 @@ export interface WebxdcState {
   channelApps: ReadonlyMap<string, WebxdcChannelInstance | null>;
   /** S6: app rooms by `appRoomKey`, as the host last answered. */
   appRooms: ReadonlyMap<string, WebxdcAppRoom>;
+  /** Why an app room that was never read could not be, by `appRoomKey`. */
+  appRoomErrors: ReadonlyMap<string, string>;
   runner: WebxdcRunner | null;
   minimized: readonly WebxdcRunner[];
   /** The safety question an open is waiting on, if any (nothing loads meanwhile). */
   gate: WebxdcGate | null;
   info: { instance: string; chat: WebxdcChat; addedBy: string } | null;
   addTo: WebxdcChat | null;
+  /** Counts the openings of Add app: what one opening prepares never reaches another. */
+  addOpening: number;
   addSource: YappPickerSource;
   /** S6: how Add app pins when `addTo` is an app room. */
   addPin: WebxdcPinOptions;
@@ -146,11 +157,13 @@ const EMPTY: Omit<WebxdcState, "accountId"> = {
   instances: new Map(),
   channelApps: new Map(),
   appRooms: new Map(),
+  appRoomErrors: new Map(),
   runner: null,
   minimized: [],
   gate: null,
   info: null,
   addTo: null,
+  addOpening: 0,
   addSource: "official",
   addPin: { resetState: false },
   linkAdd: null,
@@ -170,9 +183,10 @@ export function useWebxdcStore<Selected>(selector: (state: WebxdcState) => Selec
 
 /** A new account starts with nothing of the last one's (the host closed its view already). */
 export function activateWebxdcAccount(accountId: string | null): void {
-  if (webxdcStore.getState().accountId === accountId) return;
-  permissionCheck++;
-  webxdcStore.setState({ accountId, ...EMPTY, instances: new Map(), channelApps: new Map(), appRooms: new Map() });
+  const { accountId: before, addOpening } = webxdcStore.getState();
+  if (before === accountId) return;
+  asked = null;
+  webxdcStore.setState({ accountId, ...EMPTY, addOpening, instances: new Map(), channelApps: new Map(), appRooms: new Map() });
   if (accountId === null) return;
   void webxdcPlatformStatus().then(
     (status) => {
@@ -234,7 +248,7 @@ export async function refreshWebxdcInstances(peerAccountId: string): Promise<voi
   try {
     const list = await webxdcInstances(peerAccountId);
     if (webxdcStore.getState().accountId !== accountId) return;
-    if (read < (dmAppliedRead.get(peerAccountId) ?? 0)) return;
+    if (read < (dmAppliedRead.get(peerAccountId) ?? 0) || chatHidden(`dm:${peerAccountId}`)) return;
     dmAppliedRead.set(peerAccountId, read);
     const instances = new Map(webxdcStore.getState().instances);
     instances.set(peerAccountId, list);
@@ -509,7 +523,7 @@ export async function refreshChannelApp(
   const startedAt = channelUpdateRevision.get(key) ?? 0;
   try {
     const app = await webxdcChannelInstance(roomId, channelId, operationId);
-    if (webxdcStore.getState().accountId !== accountId) return undefined;
+    if (webxdcStore.getState().accountId !== accountId || chatHidden(`group:${roomId}`)) return undefined;
     if (read < (channelAppliedRead.get(key) ?? 0)) {
       const cached = webxdcStore.getState().channelApps.get(operationId);
       if (cached === null) return null;
@@ -587,19 +601,39 @@ export function useWebxdcConversation(
   }, [accountId, peerAccountId, key]);
 }
 
+/** The app room reads started so far, and by room the newest started and the newest shown. */
+let roomReads = 0;
+const roomStarted = new Map<string, number>();
+const roomShown = new Map<string, number>();
+
+function setAppRoomError(key: string, code: string | null): void {
+  const held = webxdcStore.getState().appRoomErrors;
+  if (code === null && !held.has(key)) return;
+  const appRoomErrors = new Map(held);
+  if (code === null) appRoomErrors.delete(key);
+  else appRoomErrors.set(key, code);
+  webxdcStore.setState({ appRoomErrors });
+}
+
 /**
  * S6: read one app room again: its pin, and the instance the host writes the first time it sees
- * the pin with its bundle's message. A failed read keeps what was shown.
+ * the pin with its bundle's message. A failed read keeps what was shown, and a room that never
+ * showed says why; an answer older than the one shown is dropped.
  */
 export async function refreshAppRoom(roomId: string, channelId: string): Promise<void> {
   const accountId = webxdcStore.getState().accountId;
   if (accountId === null) return;
+  const key = appRoomKey(roomId, channelId);
+  const read = ++roomReads;
+  roomStarted.set(key, read);
   try {
     const room = await webxdcAppRoom(roomId, channelId);
-    if (webxdcStore.getState().accountId !== accountId) return;
+    if (webxdcStore.getState().accountId !== accountId || read < (roomShown.get(key) ?? 0)) return;
+    roomShown.set(key, read);
     const appRooms = new Map(webxdcStore.getState().appRooms);
-    appRooms.set(appRoomKey(roomId, channelId), room);
+    appRooms.set(key, room);
     webxdcStore.setState({ appRooms });
+    setAppRoomError(key, null);
     const { runner, minimized } = webxdcStore.getState();
     for (const app of minimized) {
       if (app.chat.kind !== "room" || app.chat.roomId !== roomId || app.chat.channelId !== channelId) continue;
@@ -615,13 +649,22 @@ export async function refreshAppRoom(roomId: string, channelId: string): Promise
       } else if (fresh.instance === runner.instance.instance) {
         replaceRunnerInstance(fresh);
       } else {
-        webxdcStore.setState({ runner: null });
-        requestWebxdcOpen({ ...runner, instance: fresh, bundle: bundleForFreshInstance(runner, fresh) });
+        reopenFresh(runner, fresh);
       }
     }
-  } catch {
+  } catch (error) {
     // A locked Space or a busy store answers later; the room keeps its last state.
+    const state = webxdcStore.getState();
+    if (state.accountId === accountId && !state.appRooms.has(key) && roomStarted.get(key) === read) {
+      setAppRoomError(key, commandErrorCode(error));
+    }
   }
+}
+
+/** The reader's Retry on a room that could not be read: it shows as loading again. */
+export function retryAppRoom(roomId: string, channelId: string): void {
+  setAppRoomError(appRoomKey(roomId, channelId), null);
+  void refreshAppRoom(roomId, channelId);
 }
 
 /** S6: keep one app room in step: read when it shows and whenever `version` (the channel's state) moves. */
@@ -701,7 +744,8 @@ export function resumeYapp(instance: string): void {
   if (!target) return;
   const rest = minimized.filter((item) => item !== target);
   if (runner?.phase === "open") rest.push(runner);
-  webxdcStore.setState({ runner: target, minimized: rest });
+  asked = null;
+  webxdcStore.setState({ runner: target, minimized: rest, gate: null });
 }
 
 /** Load the app's pane; only the gate's answered opens reach here. */
@@ -714,8 +758,20 @@ function startWebxdcRunner(request: WebxdcOpenRequest): void {
   webxdcStore.setState({ runner: { ...request, phase: "opening", errorCode: null, attempt: 0 }, minimized: rest });
 }
 
-/** Every open that reached the permission check; a newer one makes an older answer stale. */
-let permissionCheck = 0;
+/**
+ * The one open being answered: its gate shows, or its permissions or answers are on their way to or
+ * from the host. A newer open, a resume, Cancel, the chat's lock and an account switch each take its
+ * place, and an answer that arrives for an open that is no longer this one does nothing.
+ */
+let asked: { request: WebxdcOpenRequest } | null = null;
+
+/** Makes `request` the one open being answered and takes the last question away. */
+function askFor(request: WebxdcOpenRequest): { request: WebxdcOpenRequest } {
+  const open = { request };
+  asked = open;
+  if (webxdcStore.getState().gate !== null) webxdcStore.setState({ gate: null });
+  return open;
+}
 
 /**
  * The permissions `request`'s Yapp declares and was never asked about. A bundle that cannot be read
@@ -733,11 +789,12 @@ async function permissionsAsked(request: WebxdcOpenRequest): Promise<YappPermiss
 }
 
 /** The last step before the pane: ask about undecided permissions, else open. */
-async function openAfterPermissions(request: WebxdcOpenRequest): Promise<void> {
-  const check = ++permissionCheck;
+async function openAfterPermissions(open: { request: WebxdcOpenRequest }): Promise<void> {
+  const { request } = open;
   const ask = await permissionsAsked(request);
-  if (check !== permissionCheck || webxdcStore.getState().gate !== null) return;
+  if (asked !== open) return;
   if (ask.length === 0) {
+    asked = null;
     startWebxdcRunner(request);
     return;
   }
@@ -753,7 +810,7 @@ async function openAfterPermissions(request: WebxdcOpenRequest): Promise<void> {
 export async function answerWebxdcPermissions(allow: boolean): Promise<void> {
   const gate = webxdcStore.getState().gate;
   if (gate === null || gate.step !== "permission") return;
-  webxdcStore.setState({ gate: null });
+  const open = askFor(gate.request);
   for (const permission of gate.permissions ?? []) {
     try {
       await answerWebxdcPermission(gate.request.instance.bundleHash, permission, allow);
@@ -761,7 +818,9 @@ export async function answerWebxdcPermissions(allow: boolean): Promise<void> {
       // Asked again on the next open.
     }
   }
-  if (webxdcStore.getState().gate === null) startWebxdcRunner(gate.request);
+  if (asked !== open) return;
+  asked = null;
+  startWebxdcRunner(gate.request);
 }
 
 /** A tapped reminder's Yapp: whatever shows this instance opens it (see `pendingOpen`). */
@@ -801,7 +860,14 @@ function replaceRunnerInstance(fresh: WebxdcAnyInstance): void {
     webxdcStore.setState({ runner: { ...runner, instance: fresh } });
     return;
   }
+  reopenFresh(runner, fresh);
+}
+
+/** The running app's bytes changed: its pane closes and it asks again, unless another open is being answered. */
+function reopenFresh(runner: WebxdcRunner, fresh: WebxdcAnyInstance): void {
+  const { gate } = webxdcStore.getState();
   webxdcStore.setState({ runner: null });
+  if (asked !== null || gate !== null) return;
   requestWebxdcOpen({ ...runner, instance: fresh, bundle: bundleForFreshInstance(runner, fresh) });
 }
 
@@ -822,20 +888,20 @@ export function requestWebxdcOpen(request: WebxdcOpenRequest): void {
   const id = request.instance.instance;
   const parked = webxdcStore.getState().minimized.find((item) => item.instance.instance === id);
   if (parked?.instance.bundleHash === request.instance.bundleHash) {
-    permissionCheck++;
     resumeYapp(id);
     return;
   }
   if (parked) dismissBubble(id);
+  const open = askFor(request);
   const name = gateAppName(request);
   const decision = decideWebxdcGate({
     introAccepted: webxdcTrust.introAccepted(),
     trusted: webxdcTrust.isTrusted(request.instance.bundleHash),
     changed: webxdcTrust.changed(request.instance.bundleHash, name),
-    official: catalogSourceOf(request.instance.instance) !== null,
+    official: catalogSourceOf(request.instance) !== null,
   });
   if (decision.kind === "open") {
-    void openAfterPermissions(request);
+    void openAfterPermissions(open);
     return;
   }
   webxdcStore.setState({
@@ -855,8 +921,7 @@ export function confirmWebxdcIntro(): void {
   webxdcTrust.acceptIntro();
   const name = gateAppName(gate.request);
   if (webxdcTrust.isTrusted(gate.request.instance.bundleHash)) {
-    webxdcStore.setState({ gate: null });
-    void openAfterPermissions(gate.request);
+    void openAfterPermissions(askFor(gate.request));
     return;
   }
   webxdcStore.setState({
@@ -864,7 +929,7 @@ export function confirmWebxdcIntro(): void {
       ...gate,
       step: "trust",
       changed: webxdcTrust.changed(gate.request.instance.bundleHash, name),
-      official: catalogSourceOf(gate.request.instance.instance) !== null,
+      official: catalogSourceOf(gate.request.instance) !== null,
     },
   });
 }
@@ -889,14 +954,14 @@ export function trustWebxdcApp(declaredQuotaBytes: number | null = null): void {
     void answerYappStorageQuota(hash, effective).catch(() => undefined);
   }
   webxdcTrust.trust(hash, gateAppName(gate.request));
-  webxdcStore.setState({ gate: null });
-  void openAfterPermissions(gate.request);
+  void openAfterPermissions(askFor(gate.request));
 }
 
 /** The storage card's OK: remember the quota, then ask about permissions or open the app. */
 export async function acceptWebxdcQuota(): Promise<void> {
   const gate = webxdcStore.getState().gate;
   if (gate === null || gate.step !== "storage" || gate.quota === undefined) return;
+  const open = askFor(gate.request);
   const hash = gate.request.instance.bundleHash;
   webxdcTrust.trust(hash, gateAppName(gate.request));
   webxdcTrust.grantQuota(hash, gate.quota.nowBytes);
@@ -905,13 +970,12 @@ export async function acceptWebxdcQuota(): Promise<void> {
   } catch {
     // The UI remembers it too; a failed host write asks again next open.
   }
-  webxdcStore.setState({ gate: null });
-  void openAfterPermissions(gate.request);
+  if (asked === open) void openAfterPermissions(open);
 }
 
 /** Cancel on any gate: nothing loads, and no trust or permission answer is remembered. */
 export function cancelWebxdcGate(): void {
-  permissionCheck += 1;
+  asked = null;
   webxdcStore.setState({ gate: null });
 }
 
@@ -977,11 +1041,30 @@ export function openWebxdcAdd(
   chat: WebxdcChat,
   { source = "official", resetState = false }: { source?: YappPickerSource; resetState?: boolean } = {},
 ): void {
-  webxdcStore.setState({ addTo: chat, addSource: source, addPin: { resetState } });
+  webxdcStore.setState((state) => (
+    { addTo: chat, addOpening: state.addOpening + 1, addSource: source, addPin: { resetState } }
+  ));
 }
 
 export function closeWebxdcAdd(): void {
   webxdcStore.setState({ addTo: null });
+}
+
+/**
+ * Lets go of everything held of the chats in `keys` as their lock closes: the open being answered,
+ * App info, Add app, and the rows the cards and the pinned strip read. A running app
+ * is the host's to close (`WebxdcHost`).
+ */
+export function forgetWebxdcChats(keys: ReadonlySet<ChatKey>): void {
+  const holds = (chat: WebxdcChat | undefined) => chat !== undefined && keys.has(webxdcChatLockKey(chat));
+  const state = webxdcStore.getState();
+  if (holds(asked?.request.chat) || holds(state.gate?.request.chat)) cancelWebxdcGate();
+  webxdcStore.setState({
+    ...(holds(state.info?.chat) ? { info: null } : {}),
+    ...(holds(state.addTo ?? undefined) ? { addTo: null } : {}),
+    instances: new Map([...state.instances].filter(([peer]) => !keys.has(`dm:${peer}`))),
+    channelApps: new Map([...state.channelApps].filter(([, app]) => app === null || !keys.has(`group:${app.roomId}`))),
+  });
 }
 
 /** Show the confirm sheet for an add link; nothing is fetched before the person agrees. */

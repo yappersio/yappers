@@ -49,6 +49,16 @@ export function clearWebxdcDrafts(): void {
   pending.clear();
 }
 
+/** Drops the drafts waiting for a locked chat: the DM with a peer, or any channel of a group. */
+export function forgetWebxdcDrafts(peers: ReadonlySet<string>, rooms: ReadonlySet<string>): void {
+  for (const [key, queue] of pending) {
+    const target = queue[0]?.target;
+    if (target !== undefined && (target.kind === "dm" ? peers.has(target.peerAccountId) : rooms.has(target.spaceId))) {
+      pending.delete(key);
+    }
+  }
+}
+
 export function subscribeWebxdcDrafts(listener: () => void): () => void {
   listeners.add(listener);
   return () => {

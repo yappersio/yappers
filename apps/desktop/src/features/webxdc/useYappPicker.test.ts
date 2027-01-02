@@ -43,7 +43,7 @@ const YAPP = {
   description: null,
   fileName: "checklist.xdc",
   size: 4,
-  version: "1.2.0",
+  version: "1.0.0",
   source: { kind: "catalog" as const, appId: APP.id },
   addedAtMs: 1,
 };
@@ -80,11 +80,18 @@ describe("Yapp picker bundle sources", () => {
       bytes: Uint8Array.of(1, 2),
       catalog: {
         appId: APP.id,
-        version: "1.2.0",
+        version: "1.0.0",
         sha256: APP.sha256,
         keyFingerprint: CATALOG.keyFingerprint,
+        bundleHash: YAPP.id,
       },
     });
+  });
+
+  it("names no source when the host added another version than the entry shown", async () => {
+    vi.mocked(myYappsAddCatalog).mockResolvedValue({ ...YAPP, version: "1.2.0" });
+    vi.mocked(myYappsBundle).mockResolvedValue(Uint8Array.of(1, 2));
+    expect((await catalogYappPick(APP, CATALOG, "Checklist")).catalog).toBeNull();
   });
 
   it("reads a .xdc file from this device and keeps it in My Yapps", async () => {

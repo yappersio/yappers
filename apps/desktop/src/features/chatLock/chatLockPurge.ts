@@ -1,6 +1,7 @@
 // #173: when a chat is locked, or the Locked view closes, the webview drops what it holds of the
 // locked chats. Their message windows, summaries, drafts, replies, attachment trays, command
-// recents, last chat, bell rows, Workspace panes and open questions go; messages already on their
+// recents, last chat, bell rows, Workspace panes, open questions, a forward of theirs and their
+// Yapps' dialogs, rows, pinned pages and drafts go; messages already on their
 // way out stay, and so do pins, archive and mute in `chatPreferences`.
 
 import { forgetCommandRecents } from "../../app/command/recents";
@@ -21,6 +22,11 @@ import { dmSummaryStore } from "../messages/useDmSummaries";
 import { workspaceStore } from "../workspaces/state/workspaceStore";
 import { accountStorage } from "../../shared/storage/scopedStorage";
 import { clearSystemNotifications } from "../../bridge/notificationBridge";
+import { closeForwardFrom } from "../forward/forwardStore";
+import { useHistoryRequestUi } from "../messages/historyRequest/ui";
+import { forgetPinnedPages } from "../webxdc/pinnedYappsCache";
+import { forgetWebxdcDrafts } from "../webxdc/webxdcDraft";
+import { forgetWebxdcChats } from "../webxdc/webxdcStore";
 
 function peersOf(keys: ReadonlySet<ChatKey>): Set<string> {
   return new Set([...keys].filter((key) => key.startsWith("dm:")).map((key) => key.slice(3)));
@@ -105,6 +111,12 @@ export function purgeChatLockTraces(accountId: string, keys: ReadonlySet<ChatKey
   }
   // A question on screen can name the chat, its people or its files.
   confirmQueue.drain();
+  closeForwardFrom(keys);
+  const asking = useHistoryRequestUi.getState();
+  if (asking.open !== null && peers.has(asking.open.peerAccountId)) asking.close();
+  forgetWebxdcChats(keys);
+  forgetPinnedPages(peers, rooms);
+  forgetWebxdcDrafts(peers, rooms);
 
   forgetCommandRecents(accountStorage, accountId, (destination) => {
     if (!destination.startsWith("message:")) return false;
