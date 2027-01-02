@@ -581,9 +581,10 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
     let botted = async {
         join(exec, &bot, &owner.devices[0], &space_id).await?;
         control(&bot, ControlCommand::Start).await?;
-        // The join answers before the bot's own store holds its membership; under
-        // load it posted too early (`scoped_not_member`, 2026-12-05), so it tries
-        // again for a minute as a bot's script would.
+        // The join answers before the bot's own store holds its membership and then the
+        // channel; under load it posted too early (`scoped_not_member`, 2026-12-05;
+        // `scoped_not_found`, 2027-01-02), so it tries again for a minute as a bot's
+        // script would.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         let posted = loop {
             match bot
@@ -600,8 +601,10 @@ pub(super) async fn run(exec: &Exec) -> Result<(), String> {
             {
                 Ok(posted) => break posted,
                 Err(error)
-                    if error.code == "scoped_not_member"
-                        && tokio::time::Instant::now() < deadline =>
+                    if matches!(
+                        error.code.as_str(),
+                        "scoped_not_member" | "scoped_not_found"
+                    ) && tokio::time::Instant::now() < deadline =>
                 {
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
