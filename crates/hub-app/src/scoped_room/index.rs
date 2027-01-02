@@ -3405,8 +3405,10 @@ impl<'a> IndexBatch<'a> {
     /// only as the one the floor's operation names as previous, which
     /// extends the floor down when stored, or as part of the chain's lower
     /// segment ([`Self::rests_below_floor`]); any other waits for the
-    /// floor's previous. Floors are never read by a verdict: they only say
-    /// what is held.
+    /// floor's previous. Below a floor this batch's page seeds, the previous
+    /// waits too: the page's commit holds the chain from exactly its seed.
+    /// The pass's next page, or a later admission, brings it.
+    /// Floors are never read by a verdict: they only say what is held.
     fn dependencies(
         &self,
         operation: &SignedRoomScopedOperation,
@@ -3419,24 +3421,32 @@ impl<'a> IndexBatch<'a> {
             body.author_device_id,
             body.author_device_generation,
         );
-        let floor = match self.history_floors.get(&chain_key) {
-            Some(floor) => *floor,
-            None => store.room_scoped_lane_floor(
-                lane_scope,
-                body.author_device_id,
-                body.author_device_generation,
-            )?,
+        let (floor, seeded_here) = match self.history_floors.get(&chain_key) {
+            Some(floor) => (*floor, true),
+            None => (
+                store.room_scoped_lane_floor(
+                    lane_scope,
+                    body.author_device_id,
+                    body.author_device_generation,
+                )?,
+                false,
+            ),
         };
         if let Some(floor) = floor
             && body.author_seq < floor.seq
-            && (body.author_seq.saturating_add(1) != floor.seq
-                || floor.previous != operation.unsigned.operation_id)
-            && !self.rests_below_floor(lane_scope, operation)?
         {
-            return Ok(Err(ContentJudgment::Pending(vec![(
-                body.scope,
-                floor.previous,
-            )])));
+            let extends_floor = body.author_seq.saturating_add(1) == floor.seq
+                && floor.previous == operation.unsigned.operation_id;
+            if extends_floor && seeded_here {
+                // It is what the floor waits for, so it names nothing.
+                return Ok(Err(ContentJudgment::Pending(Vec::new())));
+            }
+            if !extends_floor && !self.rests_below_floor(lane_scope, operation)? {
+                return Ok(Err(ContentJudgment::Pending(vec![(
+                    body.scope,
+                    floor.previous,
+                )])));
+            }
         }
         let mut candidates = body.causal_parents.as_slice().to_vec();
         candidates.extend(body.previous_operation_id);
@@ -5102,7 +5112,10 @@ impl<'a> IndexBatch<'a> {
     /// as the incarnation its grant goes to: such a grant counts from the
     /// moment its incarnation has effect (ADR 0055 plan slice S46a). One
     /// range read of seal-recipient rows per acceptance or genesis, the
-    /// records that found an incarnation.
+    /// records that found an incarnation. A seal's row is read as stored,
+    /// whether or not permission work of its channel waits: the worker judges
+    /// what a release gives it afresh, and a seal that work finds with effect
+    /// releases its epoch then ([`Self::recompute`]).
     fn release_named_seals(
         &mut self,
         operations: &[SignedRoomScopedOperation],
@@ -5130,7 +5143,7 @@ impl<'a> IndexBatch<'a> {
                         .and_then(|bytes| bytes.try_into().ok())
                         .ok_or_else(corrupt)?,
                 );
-                if let Some(row) = self.content(seal)?
+                if let Some(row) = self.stored_content(seal)?
                     && row.standing == ContentStanding::Effective
                     && let Some(epoch) = row.epoch
                 {

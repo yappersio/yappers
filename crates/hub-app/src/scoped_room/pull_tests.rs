@@ -9348,6 +9348,591 @@ async fn anchors_dated_out_of_order_leave_a_hole_the_chain_pull_fills() {
     );
 }
 
+/// `member` chooses the 30 days that reach past the Space's start, holding
+/// the Space's and `channel_id`'s governance and no writer chain.
+fn windowed_newcomer(
+    owner: &TestAccount,
+    member: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    now_ms: u64,
+) {
+    import_scope(owner, member, room_id, authoring::space_scope(room_id));
+    import_scope(
+        owner,
+        member,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last30Days,
+            now_ms,
+        )
+        .unwrap();
+}
+
+/// Hands `member` some of `owner`'s operations as live pushes would, the
+/// start of their chain missing: each waits in the pending buffer.
+fn buffer_without_chain_start(
+    owner: &TestAccount,
+    member: &TestAccount,
+    room_id: RoomId,
+    operations: &[SignedRoomScopedOperation],
+) {
+    let objects = operations
+        .iter()
+        .filter_map(|operation| object_of(owner, operation))
+        .collect();
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, operations.to_vec(), objects)
+        .unwrap();
+    assert!(report.admitted.is_empty(), "nothing links yet: {report:?}");
+    assert!(report.rejected.is_empty(), "nothing is refused: {report:?}");
+    assert_eq!(report.pending.len(), operations.len());
+}
+
+/// A walk's page that ends at an anchor lands while the pending buffer holds
+/// the operation right below it ([`page_lands_above_a_buffered_operation`]).
+#[tokio::test(start_paused = true)]
+async fn a_walk_page_lands_while_the_operation_right_below_its_seed_is_buffered() {
+    page_lands_above_a_buffered_operation("walk", false).await;
+}
+
+/// The same for one chain's tail, pulled alone for a live message: a tail
+/// always starts at the chain's last anchor.
+#[tokio::test(start_paused = true)]
+async fn a_targeted_page_lands_while_the_operation_right_below_its_seed_is_buffered() {
+    page_lands_above_a_buffered_operation("target", true).await;
+}
+
+/// A page that seeds a chain at an anchor lands while the pending buffer
+/// holds the operation right below that anchor: the chain is held from
+/// exactly the seed, the buffered operation waits, and the next page brings
+/// it with the chain's start. `target` asks for the chain's tail alone.
+async fn page_lands_above_a_buffered_operation(label: &str, target: bool) {
+    let owner = TestAccount::create(&format!("below-seed-{label}-owner")).await;
+    let member = TestAccount::create(&format!("below-seed-{label}-member")).await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    let send = |text: &str, at_ms: u64| {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(&owner.device, room_id, channel_id, text, at_ms)
+            .unwrap();
+    };
+    send("before the anchor", 3_000);
+    author_anchor_without_wait(&owner, room_id, channel_id, 3_100);
+    send("after the anchor", 3_200);
+    send("newest", 3_201);
+    windowed_newcomer(&owner, &member, room_id, channel_id, 3_300);
+    let (lane, chain) = owner_chain(&owner, room_id, channel_id);
+    let lane = derive_room_scope_id(&lane).unwrap();
+    let anchor = chain
+        .iter()
+        .rposition(index::carries_anchor)
+        .expect("the lane anchors");
+    let below = &chain[anchor - 1];
+    assert!(anchor >= 2, "the chain's start lies below the message");
+    assert_eq!(
+        below.unsigned.id_body.operation_kind,
+        RoomOperationKind::MESSAGE
+    );
+    buffer_without_chain_start(&owner, &member, room_id, std::slice::from_ref(below));
+
+    if target {
+        assert!(
+            member
+                .app
+                .scoped_room_runtime
+                .history_backfill()
+                .target_chain(
+                    room_id,
+                    channel_id,
+                    lane,
+                    owner.device.device_id(),
+                    owner.device.generation(),
+                    owner.account_id(),
+                    tokio::time::Instant::now(),
+                )
+                .unwrap(),
+            "a target is queued"
+        );
+    }
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    let mut pull = next_history_pull(&mut reader, &member, room_id, &queue, &mut requests).await;
+    assert_eq!(pull.ext.chain.is_some(), target);
+    if !target {
+        // A busy channel fills the page with other chains; here its size
+        // ends it at the anchor.
+        pull.max_ops = u16::try_from(chain.len() - anchor).unwrap();
+    }
+    let page = served_page(&owner, &member, room_id, pull);
+    assert_eq!(page.floors.len(), 1);
+    assert_eq!(
+        page.floors.as_slice()[0].operation_id,
+        chain[anchor].unsigned.operation_id,
+        "the page seeds the chain at its last anchor"
+    );
+    assert!(reader.receive(&member.app, room_id, &queue, page).unwrap());
+    for operation in &chain[anchor..] {
+        assert!(
+            holds(&member, lane, operation.unsigned.operation_id),
+            "the page lands"
+        );
+    }
+    assert_eq!(
+        lane_floor(&member, &chain),
+        hub_store::RoomScopedLaneFloor::at(&chain[anchor]),
+        "the chain is held from the page's seed"
+    );
+    assert!(!holds(&member, lane, below.unsigned.operation_id));
+    assert!(
+        member
+            .app
+            .scoped_room_runtime
+            .pending_ids(room_id)
+            .contains(&below.unsigned.operation_id),
+        "the operation below the seed still waits"
+    );
+
+    land_every_page(&owner, &member, room_id, &mut reader, &queue, &mut requests).await;
+    holds_whole_chain(&member, &chain);
+    assert!(
+        member
+            .app
+            .scoped_room_runtime
+            .pending_ids(room_id)
+            .is_empty()
+    );
+    assert_eq!(
+        message_texts(&member, room_id, channel_id),
+        message_texts(&owner, room_id, channel_id)
+    );
+}
+
+/// Over real sessions: a newcomer that lost the first operation of a busy
+/// writer's chain, and holds everything after it in its pending buffer,
+/// shows the whole chain from the first session's pages, well before a page
+/// that cannot land gives its session up (two minutes). Once it holds the
+/// chain, a quiet minute asks for no history, no operation and no pull.
+#[tokio::test(start_paused = true)]
+async fn a_newcomer_that_lost_a_chains_start_shows_the_chain_from_its_first_pages() {
+    const MESSAGES: u64 = 60;
+    let owner = TestAccount::create("lost-start-owner").await;
+    let member = TestAccount::create("lost-start-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    for index in 0..MESSAGES {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("busy {index}"),
+                3_000 + index,
+            )
+            .unwrap();
+    }
+    windowed_newcomer(&owner, &member, room_id, channel_id, 4_000);
+    let (lane, chain) = owner_chain(&owner, room_id, channel_id);
+    let lane = derive_room_scope_id(&lane).unwrap();
+    assert!(
+        chain.len() > hub_core::limits::ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
+        "the chain takes more than one page"
+    );
+    buffer_without_chain_start(&owner, &member, room_id, &chain[1..]);
+
+    let network = MemoryNetwork::new();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (1, 2)).await;
+    let whole = || {
+        chain
+            .iter()
+            .all(|operation| holds(&member, lane, operation.unsigned.operation_id))
+    };
+    let landed = tokio::time::timeout(
+        Duration::from_secs(90),
+        until(whole, &[&member_session, &owner_session]),
+    )
+    .await;
+    assert_eq!(landed, Ok(true), "the chain lands from the first pages");
+    holds_whole_chain(&member, &chain);
+
+    let book = member.app.scoped_room_runtime.history_backfill();
+    assert!(
+        until(|| book.idle(room_id), &[&member_session, &owner_session]).await,
+        "the pass ends"
+    );
+    // Whatever catching up set off settles before anything is counted.
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let _ = sync::take_written_frames();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let quiet = sync::take_written_frames();
+    assert_eq!(
+        (quiet.pulls, quiet.wants, quiet.heads),
+        (0, 0, 0),
+        "two devices holding the same ask for nothing: {quiet:?}"
+    );
+    assert!(book.idle(room_id), "a quiet minute asks for no history");
+    assert!(
+        member
+            .app
+            .scoped_room_runtime
+            .pending_ids(room_id)
+            .is_empty()
+    );
+    member_session.stop().await.expect("the member stops");
+    owner_session.stop().await.expect("the owner stops");
+}
+
+/// A joiner's own acceptance names every record before it, so it is stored
+/// last, after the key seals addressed to it and often while the room's
+/// permission work still waits: planning it never fails on that wait.
+#[tokio::test(start_paused = true)]
+async fn an_acceptance_releases_its_seals_while_permission_work_waits() {
+    let owner = TestAccount::create("seal-wait-owner").await;
+    let member = TestAccount::create("seal-wait-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(&owner.device, room_id, channel_id, "sealed", 3_000)
+        .unwrap();
+    for scope in [
+        authoring::space_scope(room_id),
+        authoring::channel_scope(room_id, channel_id),
+        lane_scope(&owner, room_id, channel_id, owner.account_id()),
+    ] {
+        import_scope(&owner, &member, room_id, scope);
+    }
+    assert!(has_message_text(&member, room_id, channel_id, "sealed"));
+    let incarnation = membership(&member, room_id, member.account_id());
+    let store = member.app.store();
+    assert!(
+        !store
+            .room_scoped_index_range(
+                hub_store::RoomScopedIndexTable::SealRecipients,
+                &hub_store::seal_recipients_key(incarnation, RoomOperationId::from_bytes([0; 32])),
+                &hub_store::seal_recipients_key(
+                    incarnation,
+                    RoomOperationId::from_bytes([0xff; 32])
+                ),
+                1,
+            )
+            .unwrap()
+            .is_empty(),
+        "a seal names the member's incarnation"
+    );
+    let acceptance = authoring::fetch_scope_operations(store, authoring::space_scope(room_id))
+        .unwrap()
+        .into_iter()
+        .find(|operation| operation.unsigned.operation_id == incarnation)
+        .expect("the member holds its acceptance");
+    index::force_space_wide_permission_walk(&member.app, room_id).unwrap();
+    assert!(
+        index::require_scope_permission_fresh(store, room_id, channel_id).is_err(),
+        "the channel's permission work waits"
+    );
+    index::IndexBatch::new(&member.app, room_id)
+        .plan_governance(&BTreeSet::new(), &[acceptance], &BTreeSet::new())
+        .expect("the acceptance is planned while the work waits");
+}
+
+/// SYNC-ROBUST: an admission that fails on this device's own unfinished work
+/// ends no session: the session goes on, and the message it carried comes
+/// with the next anti-entropy round. Afterwards the session is as quiet as
+/// any other.
+#[tokio::test(start_paused = true)]
+async fn an_admission_waiting_on_local_work_ends_no_session() {
+    let owner = TestAccount::create("local-wait-owner").await;
+    let member = TestAccount::create("local-wait-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    for scope in [
+        authoring::space_scope(room_id),
+        authoring::channel_scope(room_id, channel_id),
+        lane_scope(&owner, room_id, channel_id, owner.account_id()),
+    ] {
+        import_scope(&owner, &member, room_id, scope);
+    }
+    let network = MemoryNetwork::new();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (3, 4)).await;
+    let sessions = [&member_session, &owner_session];
+    let send = |text: &str, at_ms: u64| {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(&owner.device, room_id, channel_id, text, at_ms)
+            .unwrap();
+    };
+    send("before", 3_000);
+    assert!(
+        until(
+            || has_message_text(&member, room_id, channel_id, "before"),
+            &sessions
+        )
+        .await
+    );
+    let queues = member.app.scoped_room_runtime.admission_queues();
+    queues.wait_next(1);
+    send("while it waits", 3_100);
+    assert!(
+        until(
+            || has_message_text(&member, room_id, channel_id, "while it waits"),
+            &sessions
+        )
+        .await,
+        "the message comes over the same session"
+    );
+    assert_eq!(queues.waits_left(), 0, "one admission did wait");
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let _ = sync::take_written_frames();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let quiet = sync::take_written_frames();
+    assert_eq!(
+        (quiet.pulls, quiet.wants, quiet.heads),
+        (0, 0, 0),
+        "nothing is asked for once it landed: {quiet:?}"
+    );
+    member_session.stop().await.expect("the member stops");
+    owner_session.stop().await.expect("the owner stops");
+}
+
+/// A windowed newcomer with a session of the owner's and one of another
+/// member's, its channel selected: the Space, the channel, and the sessions.
+async fn newcomer_with_two_sessions(
+    label: &str,
+) -> ([TestAccount; 3], RoomId, RoomChannelId, [u64; 2]) {
+    let owner = TestAccount::create(&format!("{label}-owner")).await;
+    let other = TestAccount::create(&format!("{label}-other")).await;
+    let member = TestAccount::create(&format!("{label}-member")).await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member, &other], 1_000);
+    windowed_newcomer(&owner, &member, room_id, channel_id, 3_000);
+    let book = member.app.scoped_room_runtime.history_backfill();
+    let now = tokio::time::Instant::now();
+    let sessions = [
+        book.register(room_id, owner.account_id(), now),
+        book.register(room_id, other.account_id(), now),
+    ];
+    assert!(book.select(room_id, channel_id, 0).unwrap());
+    ([owner, other, member], room_id, channel_id, sessions)
+}
+
+/// Queues a target for a lane of `author`'s nobody opened, named by `salt`.
+fn target_unopened_lane(
+    member: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    author: AccountId,
+    salt: u8,
+) {
+    assert!(
+        member
+            .app
+            .scoped_room_runtime
+            .history_backfill()
+            .target_chain(
+                room_id,
+                channel_id,
+                RoomScopeId::from_bytes([salt; 32]),
+                hub_core::ids::DeviceId::from_bytes([salt; 32]),
+                1,
+                author,
+                tokio::time::Instant::now(),
+            )
+            .unwrap(),
+        "a target is queued"
+    );
+}
+
+/// The history pull session `id` of `member` sends now, if it sends one.
+fn asked_by(member: &TestAccount, room_id: RoomId, id: u64) -> Option<RoomScopedHistoryPull> {
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let asked = member
+        .app
+        .scoped_room_runtime
+        .history_backfill()
+        .request(
+            &member.app,
+            room_id,
+            id,
+            &queue,
+            tokio::time::Instant::now(),
+        )
+        .unwrap();
+    let frame = frames.try_recv().ok().map(|queued| queued.frame.kind);
+    match frame {
+        Some(RoomScopedFrameKind::HistoryPull(pull)) => {
+            assert!(asked);
+            Some(pull)
+        }
+        None => {
+            assert!(!asked);
+            None
+        }
+        Some(other) => panic!("a history pull, got {other:?}"),
+    }
+}
+
+/// An `Unsupported` answer to one chain's pull is about that chain: it is
+/// asked of no other peer, and the peer that refused it still serves the
+/// channel's pages. A peer that refuses a channel's page too, having served
+/// none, serves no ranged history and is given up, the other taking over.
+#[tokio::test(start_paused = true)]
+async fn a_refused_chain_costs_its_peer_nothing_and_no_other_peer_is_asked() {
+    let ([owner, _other, member], room_id, channel_id, [first, second]) =
+        newcomer_with_two_sessions("refused-chain").await;
+    let book = member.app.scoped_room_runtime.history_backfill();
+    target_unopened_lane(&member, room_id, channel_id, owner.account_id(), 0x71);
+    let chain = asked_by(&member, room_id, first).expect("the target goes first");
+    assert!(chain.ext.chain.is_some());
+    assert!(
+        asked_by(&member, room_id, second).is_none(),
+        "one request a Space"
+    );
+
+    book.unsupported(room_id, first);
+    assert!(
+        book.target_channels_for_test(room_id).is_empty(),
+        "the refused chain is asked of nobody else"
+    );
+    // Before it served a page, the peer is asked for a channel's page, not
+    // for another chain.
+    target_unopened_lane(&member, room_id, channel_id, owner.account_id(), 0x72);
+    let page = asked_by(&member, room_id, first).expect("the same session is asked on");
+    assert!(page.ext.chain.is_none(), "for the channel's own page");
+
+    book.unsupported(room_id, first);
+    assert!(
+        asked_by(&member, room_id, first).is_none(),
+        "a peer that serves no page is given up"
+    );
+    assert!(
+        asked_by(&member, room_id, second).is_some(),
+        "the other session takes over"
+    );
+}
+
+/// A chain's pull that stays stuck keeps no channel's pass from running: once
+/// its session is given up, the channel's own pages go before every other
+/// chain, and the chains go on when the pass is through.
+#[tokio::test(start_paused = true)]
+async fn a_stuck_chain_lets_the_channels_pass_go_first() {
+    let ([owner, other, member], room_id, channel_id, [first, second]) =
+        newcomer_with_two_sessions("stuck-chain").await;
+    let book = member.app.scoped_room_runtime.history_backfill();
+    target_unopened_lane(&member, room_id, channel_id, owner.account_id(), 0x73);
+    target_unopened_lane(&member, room_id, channel_id, other.account_id(), 0x74);
+    let stuck = asked_by(&member, room_id, first).expect("the first target");
+    assert!(stuck.ext.chain.is_some());
+
+    // What a page that never lands comes to (`Book::park`).
+    book.unsupported_channel(
+        room_id,
+        first,
+        channel_id,
+        channel_topic(room_id, channel_id),
+    );
+    let pass = asked_by(&member, room_id, second).expect("the pass gets its turn");
+    assert!(
+        pass.ext.chain.is_none(),
+        "the channel's page goes before the second chain"
+    );
+    book.settled(
+        room_id,
+        second,
+        pass.ext.request_nonce.expect("a bound request"),
+        true,
+        &[],
+    );
+    let chain = asked_by(&member, room_id, second).expect("the chains go on");
+    assert!(chain.ext.chain.is_some());
+}
+
+/// A chain pull names a lane its asker derived from governance, which its
+/// author may never have opened: the answer is an empty page, as for a chain
+/// the responder holds nothing of, never `Unsupported`.
+#[tokio::test(start_paused = true)]
+async fn a_pull_of_a_lane_nobody_opened_is_answered_empty() {
+    let owner = TestAccount::create("unopened-lane-owner").await;
+    let member = TestAccount::create("unopened-lane-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    let lane = derive_room_scope_id(&lane_scope(
+        &owner,
+        room_id,
+        channel_id,
+        member.account_id(),
+    ))
+    .unwrap();
+    let pull = RoomScopedHistoryPull {
+        topic: channel_topic(room_id, channel_id),
+        since_ms: 0,
+        before: None,
+        max_ops: 32,
+        ext: RoomScopedHistoryExt {
+            request_nonce: Some([6; 16]),
+            order: Some(1),
+            chain: Some((lane, member.device.device_id(), member.device.generation())),
+            ..Default::default()
+        },
+    };
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    sync::HistoryServeProbe::new()
+        .answer(&owner.app, room_id, member.account_id(), &queue, pull)
+        .unwrap();
+    let RoomScopedFrameKind::HistoryPage(page) =
+        queue.written_for_test(frames.try_recv().unwrap()).kind
+    else {
+        panic!("a page");
+    };
+    assert!(page.operations.as_slice().is_empty());
+    assert!(page.next.is_none() && page.ext.within.is_none());
+}
+
+/// The issuer's chain is asked for the key seal it carries: a device that
+/// opened the channel's key already does not ask for it.
+#[tokio::test(start_paused = true)]
+async fn a_device_holding_the_channel_key_asks_for_no_seal() {
+    let owner = TestAccount::create("held-key-owner").await;
+    let member = TestAccount::create("held-key-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(&owner.device, room_id, channel_id, "opened", 3_000)
+        .unwrap();
+    windowed_newcomer(&owner, &member, room_id, channel_id, 3_100);
+    import_scope(
+        &owner,
+        &member,
+        room_id,
+        lane_scope(&owner, room_id, channel_id, owner.account_id()),
+    );
+    assert!(has_message_text(&member, room_id, channel_id, "opened"));
+    let book = member.app.scoped_room_runtime.history_backfill();
+    book.show(room_id, Some(channel_id)).unwrap();
+    book.join_ran(
+        &member.app,
+        room_id,
+        owner.account_id(),
+        owner.device.device_id(),
+        owner.device.generation(),
+        tokio::time::Instant::now(),
+    );
+    assert!(book.target_channels_for_test(room_id).is_empty());
+}
+
 /// Item 2: an order this build does not serve is answered `Unsupported`,
 /// never mistaken for the tails order.
 #[tokio::test(start_paused = true)]

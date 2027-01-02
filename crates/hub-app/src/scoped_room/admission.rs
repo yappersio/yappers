@@ -1503,6 +1503,10 @@ impl ScopedRoomUseCases {
         if runtime.admission_queues().poisoned(supplied_by.keys()) {
             return Err(ScopedRoomError::SpaceNotFound { room_id });
         }
+        #[cfg(test)]
+        if runtime.admission_queues().takes_wait() {
+            return Err(ScopedRoomError::Pending { missing: 0 });
+        }
         let now = tokio::time::Instant::now();
 
         // Pool every candidate operation together with every companion
@@ -3115,9 +3119,14 @@ impl ScopedRoomUseCases {
                 // and is retried, then given up with its session's ranged
                 // history; it never ends the session.
                 Err(
-                    hub_store::RoomScopedAdmissionError::StaleHistoryContext
-                    | hub_store::RoomScopedAdmissionError::InvalidHistoryContext,
+                    error @ (hub_store::RoomScopedAdmissionError::StaleHistoryContext
+                    | hub_store::RoomScopedAdmissionError::InvalidHistoryContext),
                 ) => {
+                    tracing::debug!(
+                        room = ?room_id,
+                        ?error,
+                        "scoped admission: the store holds a history page back"
+                    );
                     return Err(ScopedRoomError::Pending { missing: 1 });
                 }
                 Err(error) => return Err(error.into()),

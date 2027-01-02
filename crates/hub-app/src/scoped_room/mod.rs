@@ -6281,11 +6281,13 @@ impl ScopedRoomUseCases {
         authority: &AcceptedRoomAccountAuthority,
     ) -> Result<(), ScopedRoomError> {
         let store = self.app.store();
-        match store.peer_governance().merge_verified_closure(
-            local_account_id,
-            authority.account_id(),
-            authority.governance_envelopes(),
-        ) {
+        match merge_over_changes(|| {
+            store.peer_governance().merge_verified_closure(
+                local_account_id,
+                authority.account_id(),
+                authority.governance_envelopes(),
+            )
+        }) {
             Ok(_) => {}
             // R-SYNC-6: a closure past the per-peer room cap is not kept. The session goes on;
             // room features for this member degrade until its governance fits.
@@ -6864,6 +6866,25 @@ fn readable_epoch(
         Err(ScopedRoomError::Pending { .. }) => Ok(None),
         Err(other) => Err(other),
     }
+}
+
+/// How often [`merge_over_changes`] merges at most.
+const AUTHORITY_MERGE_ATTEMPTS: usize = 4;
+
+/// Runs `merge`, a merge of an account's governance prepared on a snapshot
+/// of it, again while another writer -- a second session relaying the same
+/// account -- changed the snapshot before it committed: each run reads
+/// afresh.
+fn merge_over_changes<T>(
+    mut merge: impl FnMut() -> Result<T, hub_store::PeerGovernanceStoreError>,
+) -> Result<T, hub_store::PeerGovernanceStoreError> {
+    for _ in 1..AUTHORITY_MERGE_ATTEMPTS {
+        match merge() {
+            Err(hub_store::PeerGovernanceStoreError::FrontierChanged) => {}
+            settled => return settled,
+        }
+    }
+    merge()
 }
 
 /// The key of `epoch_id` this process opened already, as
