@@ -95,7 +95,7 @@ describe("Settings > Privacy > Panic and deadhand, with an app password", () => 
     expect(byRole(html, "button", "Change password")).not.toBeNull();
     // The period, the day it wipes, and the plain word that the clock can defeat it.
     expect(html).toContain("30 days");
-    expect(html).toContain("unless you unlock before then");
+    expect(html).toContain("Use any account here before");
     expect(html).toContain("Setting the clock back can defeat it.");
     expect(byRole(html, "button", "Change period")).not.toBeNull();
   });
