@@ -307,13 +307,27 @@ fn hex_id(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// A5: folds every queued notice into one pending read per instance.
+/// The rest before a Yapp read that could not finish goes on (the script's queue is full, or the
+/// account did not answer); it doubles up to the longest while nothing is delivered.
+const YAPP_RETRY: Duration = Duration::from_millis(250);
+const YAPP_RETRY_MAX: Duration = Duration::from_secs(5);
+
+/// A5: folds every queued notice into one pending read per instance. True when notices were
+/// missed: any instance may have moved.
 fn drain_yapp_notices(
     notices: &mut tokio::sync::broadcast::Receiver<hub_app::webxdc::WebxdcUpdateNotice>,
     dirty: &mut BTreeSet<String>,
-) {
-    while let Ok(notice) = notices.try_recv() {
-        dirty.insert(data_encoding::HEXLOWER.encode(&notice.instance));
+) -> bool {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut missed = false;
+    loop {
+        match notices.try_recv() {
+            Ok(notice) => {
+                dirty.insert(data_encoding::HEXLOWER.encode(&notice.instance));
+            }
+            Err(TryRecvError::Lagged(_)) => missed = true,
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return missed,
+        }
     }
 }
 
@@ -967,6 +981,12 @@ impl BotHost {
         let mut yapp_serials = self.prime_yapps().await;
         self.primed.store(true, Ordering::Relaxed);
         let mut dirty_yapps: BTreeSet<String> = BTreeSet::new();
+        // Yapps whose read did not finish, and whether notices were missed: both are taken up at
+        // `yapp_retry_at`.
+        let mut owed_yapps: BTreeSet<String> = BTreeSet::new();
+        let mut missed_yapps = false;
+        let mut yapp_rest = YAPP_RETRY;
+        let mut yapp_retry_at = tokio::time::Instant::now();
         let mut polls = tokio::time::interval(Duration::from_secs(15));
         let mut publish = tokio::time::interval(Duration::from_secs(1));
         loop {
@@ -976,14 +996,34 @@ impl BotHost {
             if !dirty_yapps.is_empty() {
                 let batch = std::mem::take(&mut dirty_yapps);
                 for instance in batch {
-                    self.dispatch_yapp(&instance, &mut yapp_serials).await;
+                    if self.dispatch_yapp(&instance, &mut yapp_serials).await {
+                        owed_yapps.remove(&instance);
+                        yapp_rest = YAPP_RETRY;
+                    } else {
+                        owed_yapps.insert(instance);
+                        yapp_retry_at = tokio::time::Instant::now() + yapp_rest;
+                    }
                     // A5: one read per instance at a time; a notice that arrives during the
                     // read becomes one more pass, never a queue of reads.
-                    drain_yapp_notices(&mut yapp_updates, &mut dirty_yapps);
+                    missed_yapps |= drain_yapp_notices(&mut yapp_updates, &mut dirty_yapps);
                 }
                 continue;
             }
             tokio::select! {
+                () = tokio::time::sleep_until(yapp_retry_at),
+                    if missed_yapps || !owed_yapps.is_empty() =>
+                {
+                    yapp_rest = (yapp_rest * 2).min(YAPP_RETRY_MAX);
+                    yapp_retry_at = tokio::time::Instant::now() + yapp_rest;
+                    dirty_yapps.append(&mut owed_yapps);
+                    if missed_yapps
+                        && let Some(moved) = self.moved_yapps(&yapp_serials).await
+                    {
+                        missed_yapps = false;
+                        dirty_yapps.extend(moved);
+                    }
+                    continue;
+                }
                 _ = publish.tick() => {
                     self.publish_pending_commands().await;
                     continue;
@@ -1045,7 +1085,10 @@ impl BotHost {
                             dirty_yapps.insert(
                                 data_encoding::HEXLOWER.encode(&notice.instance));
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            missed_yapps = true;
+                            yapp_retry_at = tokio::time::Instant::now();
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                     }
                 }
@@ -1243,38 +1286,75 @@ impl BotHost {
     /// The last local serial of every channel Yapp this device holds: the point a bot's
     /// `yapp_update` events start from (it sees what happens after it starts).
     async fn prime_yapps(&self) -> BTreeMap<String, u64> {
-        let mut serials = BTreeMap::new();
-        let Ok(answer) = self.account.call(AccountCall::Yapps).await else {
-            return serials;
-        };
-        for yapp in answer["yapps"].as_array().into_iter().flatten() {
-            if let (Some(instance), Some(serial)) =
-                (yapp["instance"].as_str(), yapp["serial"].as_u64())
-            {
-                serials.insert(instance.to_owned(), serial);
-            }
-        }
-        serials
+        self.yapp_heads().await.unwrap_or_default()
     }
 
-    /// Reads the updates of `instance` past what this bot saw and dispatches them.
-    async fn dispatch_yapp(&self, instance: &str, seen: &mut BTreeMap<String, u64>) {
-        if !self.is_running() {
-            return;
-        }
-        for event in self.read_yapp_events(instance, seen).await {
-            self.dispatch(event);
-        }
+    /// The last local serial of every channel Yapp this device holds; `None` when the account
+    /// did not answer.
+    async fn yapp_heads(&self) -> Option<BTreeMap<String, u64>> {
+        let answer = self.account.call(AccountCall::Yapps).await.ok()?;
+        Some(
+            answer["yapps"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|yapp| {
+                    Some((
+                        yapp["instance"].as_str()?.to_owned(),
+                        yapp["serial"].as_u64()?,
+                    ))
+                })
+                .collect(),
+        )
     }
 
-    /// Reads every page of `instance` past the cursor, oldest first. The cursor moves to each
-    /// page's last local serial, so a burst over [`MAX_YAPP_UPDATES`] loses nothing.
-    async fn read_yapp_events(
+    /// The Yapps with updates past what this bot saw.
+    async fn moved_yapps(&self, seen: &BTreeMap<String, u64>) -> Option<Vec<String>> {
+        let heads = self.yapp_heads().await?;
+        Some(
+            heads
+                .into_iter()
+                .filter(|(instance, head)| seen.get(instance).is_none_or(|seen| seen < head))
+                .map(|(instance, _)| instance)
+                .collect(),
+        )
+    }
+
+    /// Reads the updates of `instance` past what this bot saw and hands them to the script.
+    /// False when the rest waits.
+    async fn dispatch_yapp(&self, instance: &str, seen: &mut BTreeMap<String, u64>) -> bool {
+        self.is_running()
+            && self
+                .read_yapp(instance, seen, &mut |event| self.offer_yapp_event(event))
+                .await
+    }
+
+    /// Hands one Yapp event to the script, unless it is none of its business: the bot's own, one
+    /// of a Space still pending, or one its filter leaves out. False when the script cannot take
+    /// it now.
+    fn offer_yapp_event(&self, routed: Routed) -> bool {
+        let own = self.account.account_id();
+        if (routed.actor.is_some() && routed.actor == own)
+            || self.is_room_pending(&routed.space)
+            || !self.allows(&routed.event)
+        {
+            return true;
+        }
+        lock(&self.running)
+            .as_ref()
+            .is_some_and(|running| running.handle.offer_event(routed.event))
+    }
+
+    /// Reads `instance` past the cursor, a page at a time, oldest first, and hands each event to
+    /// `offer`. The cursor moves over an event once it is taken, and over a row that is none (a
+    /// carried state, an unsafe payload), so a burst loses nothing. False when an event was not
+    /// taken or the account did not answer: the read goes on from the cursor later.
+    async fn read_yapp(
         &self,
         instance: &str,
         seen: &mut BTreeMap<String, u64>,
-    ) -> Vec<Routed> {
-        let mut events = Vec::new();
+        offer: &mut (dyn FnMut(Routed) -> bool + Send),
+    ) -> bool {
         loop {
             let after = seen.get(instance).copied().unwrap_or(0);
             let answer = match self
@@ -1286,13 +1366,16 @@ impl BotHost {
                 .await
             {
                 Ok(answer) => answer,
+                // A DM instance, or one no longer held, is not this bot's to read.
+                Err(refusal)
+                    if matches!(refusal.code, ErrorCode::NotFound | ErrorCode::Forbidden) =>
+                {
+                    return true;
+                }
                 Err(refusal) => {
-                    // A DM instance, or one no longer held, is not this bot's to read.
-                    if !matches!(refusal.code, ErrorCode::NotFound | ErrorCode::Forbidden) {
-                        self.logs
-                            .append(&format!("yapp {instance}: {}", refusal.message));
-                    }
-                    return events;
+                    self.logs
+                        .append(&format!("yapp {instance}: {}", refusal.message));
+                    return false;
                 }
             };
             let space = answer["space"].as_str().unwrap_or_default().to_owned();
@@ -1304,73 +1387,85 @@ impl BotHost {
                 .unwrap_or(after)
                 .max(after);
             let page_rows = answer["page_rows"].as_u64().unwrap_or(updates.len() as u64);
+            let latest = answer["latest_serial"].as_u64().unwrap_or(after).max(after);
             // A3: a revoked channel access stops its Yapp events; the cursor still advances.
-            if !self.can_read_channel(&space, &channel).await {
-                let latest = answer["latest_serial"].as_u64().unwrap_or(after).max(after);
-                seen.insert(instance.to_owned(), latest);
-                return events;
+            match self.can_read_channel(&space, &channel).await {
+                Some(true) => {}
+                Some(false) => {
+                    seen.insert(instance.to_owned(), latest);
+                    return true;
+                }
+                None => return false,
             }
-            let mut last_local = page_last;
             for update in &updates {
-                if let Some(local) = update["local_serial"].as_u64() {
-                    last_local = last_local.max(local);
+                let local = update["local_serial"].as_u64();
+                if let Some(payload) = update.get("payload") {
+                    if protocol::safe_json(payload, 0) {
+                        let mut event = protocol::event(
+                            "yapp_update",
+                            json!({
+                                "instance": instance,
+                                "channel": channel,
+                                "sender": update["sender"],
+                                "sender_addr": update["sender_addr"],
+                                "payload": payload,
+                                "serial": update["local_serial"],
+                                "author_serial": update["serial"],
+                            }),
+                        );
+                        event["space"] = json!(space);
+                        if !offer(Routed {
+                            space: space.clone(),
+                            actor: update["sender"].as_str().map(str::to_owned),
+                            text: None,
+                            event,
+                        }) {
+                            return false;
+                        }
+                    } else {
+                        self.logs
+                            .append(&format!("yapp {instance}: dropped an unsafe payload"));
+                    }
                 }
-                let Some(payload) = update.get("payload") else {
-                    continue;
-                };
-                if !protocol::safe_json(payload, 0) {
-                    self.logs
-                        .append(&format!("yapp {instance}: dropped an unsafe payload"));
-                    continue;
+                if let Some(local) = local {
+                    let cursor = seen.entry(instance.to_owned()).or_insert(after);
+                    *cursor = (*cursor).max(local);
                 }
-                let mut event = protocol::event(
-                    "yapp_update",
-                    json!({
-                        "instance": instance,
-                        "channel": channel,
-                        "sender": update["sender"],
-                        "sender_addr": update["sender_addr"],
-                        "payload": payload,
-                        "serial": update["local_serial"],
-                        "author_serial": update["serial"],
-                    }),
-                );
-                event["space"] = json!(space);
-                events.push(Routed {
-                    space: space.clone(),
-                    actor: update["sender"].as_str().map(str::to_owned),
-                    text: None,
-                    event,
-                });
             }
-            if last_local <= after {
-                let latest = answer["latest_serial"].as_u64().unwrap_or(after).max(after);
-                seen.insert(instance.to_owned(), latest);
-                break;
+            let cursor = seen.entry(instance.to_owned()).or_insert(after);
+            *cursor = (*cursor).max(page_last);
+            if *cursor <= after {
+                *cursor = latest;
+                return true;
             }
-            seen.insert(instance.to_owned(), last_local);
             if page_rows < MAX_YAPP_UPDATES as u64 {
-                break;
+                return true;
             }
         }
-        events
     }
 
-    /// A3: whether the bot may read `channel` now.
-    async fn can_read_channel(&self, space: &str, channel: &str) -> bool {
-        let Ok(channels) = self
+    /// A3: whether the bot may read `channel` now; `None` when the account did not answer.
+    async fn can_read_channel(&self, space: &str, channel: &str) -> Option<bool> {
+        let channels = match self
             .call(AccountCall::Channels {
                 space: space.to_owned(),
             })
             .await
-        else {
-            return false;
+        {
+            Ok(channels) => channels,
+            // The bot is no member of the Space any more.
+            Err(refusal) if matches!(refusal.code, ErrorCode::NotFound | ErrorCode::Forbidden) => {
+                return Some(false);
+            }
+            Err(_) => return None,
         };
-        channels["channels"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|row| row["channelId"].as_str() == Some(channel))
+        Some(
+            channels["channels"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|row| row["channelId"].as_str() == Some(channel)),
+        )
     }
 
     /// Applies the manifest's `listen` at once for what needs no lookup: its event names and
@@ -4680,6 +4775,7 @@ mod tests {
                     json!({"channels": [{"channelId": "c", "name": "general"}]})
                 }
                 AccountCall::Channels { .. } => json!({"channels": []}),
+                AccountCall::Yapps => json!({"yapps": [{"instance": "i", "serial": self.total}]}),
                 AccountCall::YappUpdates {
                     after_serial,
                     limit,
@@ -4735,12 +4831,75 @@ mod tests {
         BotHost::new("yapp", account, Limits::default())
     }
 
+    /// Every event a read hands over, to a script that takes them all.
+    async fn read_all(host: &BotHost, seen: &mut BTreeMap<String, u64>) -> Vec<Routed> {
+        let mut events = Vec::new();
+        assert!(
+            host.read_yapp("i", seen, &mut |event| {
+                events.push(event);
+                true
+            })
+            .await
+        );
+        events
+    }
+
+    /// A script whose queue is full takes the rest later: the cursor stays before the first
+    /// event it did not take, whatever page that was on.
+    #[tokio::test]
+    async fn a_full_script_queue_leaves_the_rest_for_the_next_read() {
+        let host = yapp_host(120, true).await;
+        let mut seen = BTreeMap::new();
+        let mut taken: Vec<u64> = Vec::new();
+        for (room, cursor, done) in [(70, 70, false), (0, 70, false), (100, 120, true)] {
+            let mut room = room;
+            let finished = host
+                .read_yapp("i", &mut seen, &mut |event| {
+                    if room == 0 {
+                        return false;
+                    }
+                    room -= 1;
+                    taken.push(event.event["serial"].as_u64().unwrap());
+                    true
+                })
+                .await;
+            assert_eq!(finished, done);
+            assert_eq!(seen.get("i").copied(), Some(cursor));
+        }
+        assert_eq!(taken, (1..=120).collect::<Vec<_>>());
+    }
+
+    /// Missed notices are told apart from a drained queue, and the Yapps that moved meanwhile
+    /// are found by their heads.
+    #[tokio::test]
+    async fn missed_notices_find_the_yapps_that_moved() {
+        let (sender, mut receiver) = tokio::sync::broadcast::channel(2);
+        for instance in 1..=4_u8 {
+            sender
+                .send(hub_app::webxdc::WebxdcUpdateNotice {
+                    account: hub_core::ids::AccountId::from_bytes([7; 32]),
+                    instance: [instance; 16],
+                })
+                .unwrap();
+        }
+        let mut dirty = BTreeSet::new();
+        assert!(drain_yapp_notices(&mut receiver, &mut dirty));
+        assert_eq!(dirty.len(), 2, "what was not missed is read as ever");
+        assert!(!drain_yapp_notices(&mut receiver, &mut dirty));
+
+        let host = yapp_host(120, true).await;
+        let seen = |serial| BTreeMap::from([("i".to_owned(), serial)]);
+        assert_eq!(host.moved_yapps(&seen(119)).await.unwrap(), ["i"]);
+        assert!(host.moved_yapps(&seen(120)).await.unwrap().is_empty());
+        assert_eq!(host.moved_yapps(&BTreeMap::new()).await.unwrap(), ["i"]);
+    }
+
     /// A1: a burst over the page size is read page by page, in order, without losing any.
     #[tokio::test]
     async fn a_yapp_burst_is_read_to_the_end() {
         let host = yapp_host(120, true).await;
         let mut seen = BTreeMap::new();
-        let events = host.read_yapp_events("i", &mut seen).await;
+        let events = read_all(&host, &mut seen).await;
         assert_eq!(events.len(), 120);
         assert_eq!(seen["i"], 120);
         for (index, event) in events.iter().enumerate() {
@@ -4758,7 +4917,7 @@ mod tests {
     async fn a_page_of_carry_rows_does_not_skip_real_updates() {
         let host = yapp_host_with_carries(60, 50, true).await;
         let mut seen = BTreeMap::new();
-        let events = host.read_yapp_events("i", &mut seen).await;
+        let events = read_all(&host, &mut seen).await;
         assert_eq!(events.len(), 10);
         assert_eq!(events[0].event["serial"], 51);
         assert_eq!(events[9].event["serial"], 60);
@@ -4770,7 +4929,7 @@ mod tests {
     async fn a_yapp_without_channel_access_emits_nothing() {
         let host = yapp_host(120, false).await;
         let mut seen = BTreeMap::new();
-        let events = host.read_yapp_events("i", &mut seen).await;
+        let events = read_all(&host, &mut seen).await;
         assert!(events.is_empty());
         assert_eq!(seen["i"], 120);
     }
@@ -4788,7 +4947,7 @@ mod tests {
                 .unwrap();
         }
         let mut dirty = BTreeSet::new();
-        drain_yapp_notices(&mut receiver, &mut dirty);
+        assert!(!drain_yapp_notices(&mut receiver, &mut dirty));
         assert_eq!(dirty.len(), 2);
         assert!(dirty.contains(&data_encoding::HEXLOWER.encode(&[1; 16])));
         assert!(dirty.contains(&data_encoding::HEXLOWER.encode(&[2; 16])));
