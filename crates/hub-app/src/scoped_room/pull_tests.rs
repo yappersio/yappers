@@ -9348,6 +9348,254 @@ async fn anchors_dated_out_of_order_leave_a_hole_the_chain_pull_fills() {
     );
 }
 
+/// `member` chooses the 30 days that reach past the Space's start, holding
+/// the Space's and `channel_id`'s governance and no writer chain.
+fn windowed_newcomer(
+    owner: &TestAccount,
+    member: &TestAccount,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    now_ms: u64,
+) {
+    import_scope(owner, member, room_id, authoring::space_scope(room_id));
+    import_scope(
+        owner,
+        member,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    member
+        .app
+        .scoped_rooms()
+        .set_device_history_window(
+            room_id,
+            hub_store::RoomScopedHistoryChoice::Last30Days,
+            now_ms,
+        )
+        .unwrap();
+}
+
+/// Hands `member` some of `owner`'s operations as live pushes would, the
+/// start of their chain missing: each waits in the pending buffer.
+fn buffer_without_chain_start(
+    owner: &TestAccount,
+    member: &TestAccount,
+    room_id: RoomId,
+    operations: &[SignedRoomScopedOperation],
+) {
+    let objects = operations
+        .iter()
+        .filter_map(|operation| object_of(owner, operation))
+        .collect();
+    let report = member
+        .app
+        .scoped_rooms()
+        .import_operations(room_id, operations.to_vec(), objects)
+        .unwrap();
+    assert!(report.admitted.is_empty(), "nothing links yet: {report:?}");
+    assert!(report.rejected.is_empty(), "nothing is refused: {report:?}");
+    assert_eq!(report.pending.len(), operations.len());
+}
+
+/// A walk's page that ends at an anchor lands while the pending buffer holds
+/// the operation right below it ([`page_lands_above_a_buffered_operation`]).
+#[tokio::test(start_paused = true)]
+async fn a_walk_page_lands_while_the_operation_right_below_its_seed_is_buffered() {
+    page_lands_above_a_buffered_operation("walk", false).await;
+}
+
+/// The same for one chain's tail, pulled alone for a live message: a tail
+/// always starts at the chain's last anchor.
+#[tokio::test(start_paused = true)]
+async fn a_targeted_page_lands_while_the_operation_right_below_its_seed_is_buffered() {
+    page_lands_above_a_buffered_operation("target", true).await;
+}
+
+/// A page that seeds a chain at an anchor lands while the pending buffer
+/// holds the operation right below that anchor: the chain is held from
+/// exactly the seed, the buffered operation waits, and the next page brings
+/// it with the chain's start. `target` asks for the chain's tail alone.
+async fn page_lands_above_a_buffered_operation(label: &str, target: bool) {
+    let owner = TestAccount::create(&format!("below-seed-{label}-owner")).await;
+    let member = TestAccount::create(&format!("below-seed-{label}-member")).await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    let send = |text: &str, at_ms: u64| {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(&owner.device, room_id, channel_id, text, at_ms)
+            .unwrap();
+    };
+    send("before the anchor", 3_000);
+    author_anchor_without_wait(&owner, room_id, channel_id, 3_100);
+    send("after the anchor", 3_200);
+    send("newest", 3_201);
+    windowed_newcomer(&owner, &member, room_id, channel_id, 3_300);
+    let (lane, chain) = owner_chain(&owner, room_id, channel_id);
+    let lane = derive_room_scope_id(&lane).unwrap();
+    let anchor = chain
+        .iter()
+        .rposition(index::carries_anchor)
+        .expect("the lane anchors");
+    let below = &chain[anchor - 1];
+    assert!(anchor >= 2, "the chain's start lies below the message");
+    assert_eq!(
+        below.unsigned.id_body.operation_kind,
+        RoomOperationKind::MESSAGE
+    );
+    buffer_without_chain_start(&owner, &member, room_id, std::slice::from_ref(below));
+
+    if target {
+        assert!(
+            member
+                .app
+                .scoped_room_runtime
+                .history_backfill()
+                .target_chain(
+                    room_id,
+                    channel_id,
+                    lane,
+                    owner.device.device_id(),
+                    owner.device.generation(),
+                    owner.account_id(),
+                    tokio::time::Instant::now(),
+                )
+                .unwrap(),
+            "a target is queued"
+        );
+    }
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    let mut pull = next_history_pull(&mut reader, &member, room_id, &queue, &mut requests).await;
+    assert_eq!(pull.ext.chain.is_some(), target);
+    if !target {
+        // A busy channel fills the page with other chains; here its size
+        // ends it at the anchor.
+        pull.max_ops = u16::try_from(chain.len() - anchor).unwrap();
+    }
+    let page = served_page(&owner, &member, room_id, pull);
+    assert_eq!(page.floors.len(), 1);
+    assert_eq!(
+        page.floors.as_slice()[0].operation_id,
+        chain[anchor].unsigned.operation_id,
+        "the page seeds the chain at its last anchor"
+    );
+    assert!(reader.receive(&member.app, room_id, &queue, page).unwrap());
+    for operation in &chain[anchor..] {
+        assert!(
+            holds(&member, lane, operation.unsigned.operation_id),
+            "the page lands"
+        );
+    }
+    assert_eq!(
+        lane_floor(&member, &chain),
+        hub_store::RoomScopedLaneFloor::at(&chain[anchor]),
+        "the chain is held from the page's seed"
+    );
+    assert!(!holds(&member, lane, below.unsigned.operation_id));
+    assert!(
+        member
+            .app
+            .scoped_room_runtime
+            .pending_ids(room_id)
+            .contains(&below.unsigned.operation_id),
+        "the operation below the seed still waits"
+    );
+
+    land_every_page(&owner, &member, room_id, &mut reader, &queue, &mut requests).await;
+    holds_whole_chain(&member, &chain);
+    assert!(
+        member
+            .app
+            .scoped_room_runtime
+            .pending_ids(room_id)
+            .is_empty()
+    );
+    assert_eq!(
+        message_texts(&member, room_id, channel_id),
+        message_texts(&owner, room_id, channel_id)
+    );
+}
+
+/// Over real sessions: a newcomer that lost the first operation of a busy
+/// writer's chain, and holds everything after it in its pending buffer,
+/// shows the whole chain from the first session's pages, well before a page
+/// that cannot land gives its session up (two minutes). Once it holds the
+/// chain, a quiet minute asks for no history, no operation and no pull.
+#[tokio::test(start_paused = true)]
+async fn a_newcomer_that_lost_a_chains_start_shows_the_chain_from_its_first_pages() {
+    const MESSAGES: u64 = 60;
+    let owner = TestAccount::create("lost-start-owner").await;
+    let member = TestAccount::create("lost-start-member").await;
+    let (room_id, channel_id) = join_space_with_members(&owner, &[&member], 1_000);
+    for index in 0..MESSAGES {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                &owner.device,
+                room_id,
+                channel_id,
+                &format!("busy {index}"),
+                3_000 + index,
+            )
+            .unwrap();
+    }
+    windowed_newcomer(&owner, &member, room_id, channel_id, 4_000);
+    let (lane, chain) = owner_chain(&owner, room_id, channel_id);
+    let lane = derive_room_scope_id(&lane).unwrap();
+    assert!(
+        chain.len() > hub_core::limits::ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
+        "the chain takes more than one page"
+    );
+    buffer_without_chain_start(&owner, &member, room_id, &chain[1..]);
+
+    let network = MemoryNetwork::new();
+    let (member_session, owner_session) =
+        session_with_owner(&network, &member, &owner, room_id, (1, 2)).await;
+    let whole = || {
+        chain
+            .iter()
+            .all(|operation| holds(&member, lane, operation.unsigned.operation_id))
+    };
+    let landed = tokio::time::timeout(
+        Duration::from_secs(90),
+        until(whole, &[&member_session, &owner_session]),
+    )
+    .await;
+    assert_eq!(landed, Ok(true), "the chain lands from the first pages");
+    holds_whole_chain(&member, &chain);
+
+    let book = member.app.scoped_room_runtime.history_backfill();
+    assert!(
+        until(|| book.idle(room_id), &[&member_session, &owner_session]).await,
+        "the pass ends"
+    );
+    // Whatever catching up set off settles before anything is counted.
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let _ = sync::take_written_frames();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let quiet = sync::take_written_frames();
+    assert_eq!(
+        (quiet.pulls, quiet.wants, quiet.heads),
+        (0, 0, 0),
+        "two devices holding the same ask for nothing: {quiet:?}"
+    );
+    assert!(book.idle(room_id), "a quiet minute asks for no history");
+    assert!(
+        member
+            .app
+            .scoped_room_runtime
+            .pending_ids(room_id)
+            .is_empty()
+    );
+    member_session.stop().await.expect("the member stops");
+    owner_session.stop().await.expect("the owner stops");
+}
+
 /// Item 2: an order this build does not serve is answered `Unsupported`,
 /// never mistaken for the tails order.
 #[tokio::test(start_paused = true)]

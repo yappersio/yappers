@@ -1675,6 +1675,12 @@ impl ScopedRoomRuntime {
             .unwrap_or_else(PoisonError::into_inner);
         let dropped = drops.entry(room_id).or_insert(0);
         *dropped = dropped.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+        tracing::debug!(
+            room = %crate::latency_trace::Short(room_id.as_bytes()),
+            count,
+            total = *dropped,
+            "scoped admission: the pending buffer dropped operations unadmitted"
+        );
     }
 
     /// ADR 0055 plan slice S46g: how many operations `room_id`'s pending

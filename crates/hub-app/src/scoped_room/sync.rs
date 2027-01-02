@@ -12339,13 +12339,13 @@ fn drive_ranged_history_store(
             &held.not_understood,
         ) {
             Ok(admissible) => admissible,
-            Err(_error @ ScopedSyncError::App(ScopedRoomError::Pending { .. })) => {
+            Err(error @ ScopedSyncError::App(ScopedRoomError::Pending { .. })) => {
                 #[cfg(feature = "swarm-hooks")]
                 super::sync_trace::state(
                     Some(room),
                     Some(request.channel),
                     "history_validate_pending",
-                    &(request.session, request.nonce, &_error),
+                    &(request.session, request.nonce, &error),
                 );
                 let current_window = app
                     .store()
@@ -12364,7 +12364,7 @@ fn drive_ranged_history_store(
                     // Reuse entitled objects-only transport. A missing object
                     // is availability, not an empty-page completion.
                     peer.want_pull(request.topic, RoomScopedTopicPullPart::OBJECTS);
-                    book.park(app, room, &request, held, now)?;
+                    book.park(app, room, &request, held, now, &error)?;
                 }
                 return Ok(HistoryWaits::default());
             }
@@ -12435,7 +12435,9 @@ fn drive_ranged_history_store(
                     &(request.session, request.nonce, &pending),
                 );
                 let waits = HistoryWaits::of(app, &pending, peer)?;
-                book.park(app, room, &request, held, now)?;
+                // The first operation waiting, or none: this device's state.
+                let why = pending.first().map(|waiting| &waiting.reason);
+                book.park(app, room, &request, held, now, &why)?;
                 return Ok(waits);
             }
             Err(error) => return Err(error.into()),

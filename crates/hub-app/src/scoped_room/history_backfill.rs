@@ -697,6 +697,11 @@ impl Room {
         now: Instant,
     ) {
         self.unavailable.insert((id, channel), now);
+        tracing::debug!(
+            session = id,
+            channel = %crate::latency_trace::Short(channel.as_bytes()),
+            "ranged history: a session is given up for a channel"
+        );
         if self
             .selected
             .as_ref()
@@ -2176,7 +2181,8 @@ impl Book {
     }
     /// Holds `page`, which cannot land yet, until its sources move or
     /// [`PARK_RETRY`] passes. A page that kept failing for [`PARK_GIVE_UP`]
-    /// gives its session up for ranged history instead.
+    /// gives its session up for ranged history instead. `why` is what it
+    /// waits on, logged once per page.
     pub(super) fn park(
         &self,
         app: &HubApp,
@@ -2184,6 +2190,7 @@ impl Book {
         request: &Outstanding,
         page: HeldPage,
         now: Instant,
+        why: &dyn std::fmt::Debug,
     ) -> Result<(), ScopedSyncError> {
         let revision = app
             .store()
@@ -2201,6 +2208,18 @@ impl Book {
                 selected.session == request.session && selected.nonce == request.nonce
             })
         {
+            if selected.parked_since.is_none() {
+                tracing::debug!(
+                    room = %crate::latency_trace::Short(room_id.as_bytes()),
+                    peer = %crate::latency_trace::Short(request.peer.as_bytes()),
+                    channel = %crate::latency_trace::Short(request.channel.as_bytes()),
+                    phase = ?request.phase,
+                    chain_pull = request.chain.is_some(),
+                    operations = page.page.operations.len(),
+                    ?why,
+                    "ranged history: a page waits"
+                );
+            }
             let since = *selected.parked_since.get_or_insert(now);
             if selected.chain.is_none() {
                 room.stalled.entry(selected.channel).or_insert(since);
@@ -2513,6 +2532,11 @@ impl Book {
         room.fallback.clear();
         let topics: Vec<RoomScopeId> = topics.into_iter().map(|(topic, _)| topic).collect();
         for topic in &topics {
+            tracing::debug!(
+                room = %crate::latency_trace::Short(room_id.as_bytes()),
+                topic = %crate::latency_trace::Short(topic.as_bytes()),
+                "ranged history: a channel falls back to full-history pulls"
+            );
             if let Some(job) = room.topics.remove(topic) {
                 room.stalled.remove(&job.channel);
             }

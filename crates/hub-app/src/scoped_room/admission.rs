@@ -3115,9 +3115,14 @@ impl ScopedRoomUseCases {
                 // and is retried, then given up with its session's ranged
                 // history; it never ends the session.
                 Err(
-                    hub_store::RoomScopedAdmissionError::StaleHistoryContext
-                    | hub_store::RoomScopedAdmissionError::InvalidHistoryContext,
+                    error @ (hub_store::RoomScopedAdmissionError::StaleHistoryContext
+                    | hub_store::RoomScopedAdmissionError::InvalidHistoryContext),
                 ) => {
+                    tracing::debug!(
+                        room = ?room_id,
+                        ?error,
+                        "scoped admission: the store holds a history page back"
+                    );
                     return Err(ScopedRoomError::Pending { missing: 1 });
                 }
                 Err(error) => return Err(error.into()),

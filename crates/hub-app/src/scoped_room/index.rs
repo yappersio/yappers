@@ -3405,8 +3405,10 @@ impl<'a> IndexBatch<'a> {
     /// only as the one the floor's operation names as previous, which
     /// extends the floor down when stored, or as part of the chain's lower
     /// segment ([`Self::rests_below_floor`]); any other waits for the
-    /// floor's previous. Floors are never read by a verdict: they only say
-    /// what is held.
+    /// floor's previous. Below a floor this batch's page seeds, the previous
+    /// waits too: the page's commit holds the chain from exactly its seed.
+    /// The pass's next page, or a later admission, brings it.
+    /// Floors are never read by a verdict: they only say what is held.
     fn dependencies(
         &self,
         operation: &SignedRoomScopedOperation,
@@ -3419,24 +3421,32 @@ impl<'a> IndexBatch<'a> {
             body.author_device_id,
             body.author_device_generation,
         );
-        let floor = match self.history_floors.get(&chain_key) {
-            Some(floor) => *floor,
-            None => store.room_scoped_lane_floor(
-                lane_scope,
-                body.author_device_id,
-                body.author_device_generation,
-            )?,
+        let (floor, seeded_here) = match self.history_floors.get(&chain_key) {
+            Some(floor) => (*floor, true),
+            None => (
+                store.room_scoped_lane_floor(
+                    lane_scope,
+                    body.author_device_id,
+                    body.author_device_generation,
+                )?,
+                false,
+            ),
         };
         if let Some(floor) = floor
             && body.author_seq < floor.seq
-            && (body.author_seq.saturating_add(1) != floor.seq
-                || floor.previous != operation.unsigned.operation_id)
-            && !self.rests_below_floor(lane_scope, operation)?
         {
-            return Ok(Err(ContentJudgment::Pending(vec![(
-                body.scope,
-                floor.previous,
-            )])));
+            let extends_floor = body.author_seq.saturating_add(1) == floor.seq
+                && floor.previous == operation.unsigned.operation_id;
+            if extends_floor && seeded_here {
+                // It is what the floor waits for, so it names nothing.
+                return Ok(Err(ContentJudgment::Pending(Vec::new())));
+            }
+            if !extends_floor && !self.rests_below_floor(lane_scope, operation)? {
+                return Ok(Err(ContentJudgment::Pending(vec![(
+                    body.scope,
+                    floor.previous,
+                )])));
+            }
         }
         let mut candidates = body.causal_parents.as_slice().to_vec();
         candidates.extend(body.previous_operation_id);
