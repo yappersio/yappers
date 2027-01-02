@@ -104,6 +104,8 @@ const OPERATIONAL_TABLES = new Set([
   "peer_sync_states",
   "physical_blob_eligible",
   "physical_blob_gc_claims",
+  "physical_blob_lease_blobs",
+  "physical_blob_lease_expiries",
   "physical_blob_leases",
   "profile_cache",
   "profile_search_index",

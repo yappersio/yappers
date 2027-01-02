@@ -4,6 +4,8 @@
 //! cache bounded by size and count alone (decision, 2026-10-24): none is
 //! released by age.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{MAX_CONTENT_LEASES_PER_CONTENT, Store, StoreError, schema};
@@ -127,6 +129,35 @@ pub struct ContentResourcePolicyRecord {
     pub policy: ContentResourcePolicy,
 }
 
+/// The settings as last read or saved, so serving reads them from memory. Each save and the
+/// repair keep it in step with the stored row; only [`ContentResourcePolicyRepository`] and the
+/// repair write that row.
+#[derive(Default)]
+pub(crate) struct ContentResourcePolicyCache(Mutex<CachedPolicy>);
+
+#[derive(Default)]
+struct CachedPolicy {
+    record: Option<ContentResourcePolicyRecord>,
+    /// Counts the times the record was forgotten, so a read begun before one is not kept.
+    forgotten: u64,
+    /// The times the settings were read from the disk.
+    #[cfg(any(test, feature = "test-support"))]
+    disk_reads: u64,
+}
+
+impl ContentResourcePolicyCache {
+    fn state(&self) -> MutexGuard<'_, CachedPolicy> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The stored row may have changed in a way no save tells: the next read loads it.
+    pub(crate) fn forget(&self) {
+        let mut cached = self.state();
+        cached.record = None;
+        cached.forgotten += 1;
+    }
+}
+
 pub struct ContentResourcePolicyRepository<'store> {
     store: &'store Store,
 }
@@ -136,10 +167,42 @@ impl<'store> ContentResourcePolicyRepository<'store> {
         Self { store }
     }
 
+    /// The settings in memory, `None` until [`Self::get`] first read them: never the disk.
+    #[must_use]
+    pub fn cached(&self) -> Option<ContentResourcePolicyRecord> {
+        self.store.content_resource_policy_cache.state().record
+    }
+
+    /// How often the settings were read from the disk.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn disk_reads(&self) -> u64 {
+        self.store.content_resource_policy_cache.state().disk_reads
+    }
+
+    /// The settings, read from the disk only when they are not in memory. A row that does not
+    /// decode is an error each time.
     pub fn get(&self) -> Result<ContentResourcePolicyRecord, ContentResourcePolicyStoreError> {
+        let cache = &self.store.content_resource_policy_cache;
+        let forgotten = {
+            let cached = cache.state();
+            if let Some(record) = cached.record {
+                return Ok(record);
+            }
+            cached.forgotten
+        };
         let read = self.store.database().begin_read()?;
         let table = read.open_table(schema::CONTENT_RESOURCE_POLICY)?;
-        Ok(read_record(&table)?.unwrap_or_default())
+        let record = read_record(&table)?.unwrap_or_default();
+        let mut cached = cache.state();
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            cached.disk_reads += 1;
+        }
+        if cached.forgotten == forgotten && cached.record.is_none() {
+            cached.record = Some(record);
+        }
+        Ok(record)
     }
 
     pub fn replace(
@@ -166,7 +229,20 @@ impl<'store> ContentResourcePolicyRepository<'store> {
         let encoded = encode(record);
         table.insert(POLICY_KEY, encoded.as_slice())?;
         drop(table);
-        write.commit()?;
+        let cache = &self.store.content_resource_policy_cache;
+        if let Err(error) = write.commit() {
+            // Whether the save reached the disk is unknown.
+            cache.forget();
+            return Err(error.into());
+        }
+        // A save that committed after this one may already be in memory.
+        let mut cached = cache.state();
+        if cached
+            .record
+            .is_none_or(|current| current.revision < record.revision)
+        {
+            cached.record = Some(record);
+        }
         Ok(record)
     }
 }

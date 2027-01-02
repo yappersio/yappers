@@ -458,6 +458,13 @@ pub(crate) const PHYSICAL_BLOB_OWNER_LOCATORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("physical_blob_owner_locators");
 pub(crate) const PHYSICAL_BLOB_LEASES: TableDefinition<&[u8], &[u8]> =
     crate::physical_blobs::LEASES;
+// Each physical blob lease by blob and by expiry, empty rows derived from the leases. Every
+// open drops all leases, and an operation that finds the row counts apart rebuilds both, so a
+// build that does not keep them leaves nothing wrong behind.
+pub(crate) const PHYSICAL_BLOB_LEASE_BLOBS: TableDefinition<&[u8], &[u8]> =
+    crate::physical_blobs::LEASE_BLOBS;
+pub(crate) const PHYSICAL_BLOB_LEASE_EXPIRIES: TableDefinition<&[u8], &[u8]> =
+    crate::physical_blobs::LEASE_EXPIRIES;
 pub(crate) const PHYSICAL_BLOB_GC_CLAIMS: TableDefinition<&[u8], &[u8]> =
     crate::physical_blobs::GC_CLAIMS;
 // BE-02 (schema 124): each record nothing holds by when it may be collected

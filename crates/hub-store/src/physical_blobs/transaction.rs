@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use redb::{ReadableTable, ReadableTableMetadata};
 
 use super::{
-    ELIGIBLE, GC_CLAIMS, LEASES, OWNERS, RECORDS,
+    ELIGIBLE, GC_CLAIMS, LEASE_BLOBS, LEASE_EXPIRIES, LEASES, OWNERS, RECORDS,
     codec::{
         claim_key, decode_lease, decode_lease_key, decode_owner, decode_owner_key, decode_record,
         encode_lease, encode_owner, encode_record, lease_key, owner_key, record_key,
@@ -212,9 +212,7 @@ pub(crate) fn add_owner_in_write(
     }
     let owners = write.open_table(OWNERS)?;
     let (_, stored_serve_class) = validate_owner_state(&owners, key, current.as_ref())?;
-    let leases = write.open_table(LEASES)?;
-    validate_lease_rows(&leases, key, current.is_some())?;
-    drop(leases);
+    validate_lease_rows(&blob_leases_in_write(write, key)?, current.is_some())?;
     let candidate_serve_class = owner_serve_class(&owner);
     if stored_serve_class.is_some()
         && candidate_serve_class.is_some()
@@ -442,12 +440,12 @@ fn validate_owner_state(
     }
 }
 
+/// A blob with no record has no lease row, expired ones included.
 fn validate_lease_rows(
-    leases: &impl ReadableTable<&'static [u8], &'static [u8]>,
-    key: PhysicalBlobKey,
+    leases: &[PhysicalBlobLease],
     record_exists: bool,
 ) -> Result<(), PhysicalBlobStoreError> {
-    if !record_exists && !all_lease_tokens(leases, key)?.is_empty() {
+    if !record_exists && !leases.is_empty() {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     }
     Ok(())
@@ -502,10 +500,9 @@ pub(crate) fn admit_unowned_in_write(
     }
     let owners = write.open_table(OWNERS)?;
     let (owner_count, _) = validate_owner_state(&owners, key, current.as_ref())?;
-    let leases = write.open_table(LEASES)?;
-    validate_lease_rows(&leases, key, current.is_some())?;
-    let has_lease_rows = !all_lease_tokens(&leases, key)?.is_empty();
-    drop(leases);
+    let leases = blob_leases_in_write(write, key)?;
+    validate_lease_rows(&leases, current.is_some())?;
+    let has_lease_rows = !leases.is_empty();
     drop(owners);
     drop(records);
 
@@ -569,9 +566,7 @@ pub(crate) fn remove_owner_with_floor_in_write(
         return Err(PhysicalBlobStoreError::OwnerConflict);
     }
     let (remaining, remaining_serve_class) = owner_state(&owners, key, Some(owner_key.as_slice()))?;
-    let leases = write.open_table(LEASES)?;
-    let active_leases = active_lease_count(&leases, key, lease_now_ms)?;
-    drop(leases);
+    let active_leases = active_lease_count_in_write(write, key, lease_now_ms)?;
     drop(owners);
     drop(records);
     let mut record = current;
@@ -639,8 +634,10 @@ pub(crate) fn acquire_lease_in_write(
         expires_at_ms,
     };
     validate_lease(&lease)?;
+    let mut active = blob_leases_in_write(write, key)?;
+    validate_lease_rows(&active, current.is_some())?;
+    active.retain(|lease| lease.expires_at_ms > lease_now_ms);
     let leases = write.open_table(LEASES)?;
-    validate_lease_rows(&leases, key, current.is_some())?;
     let existing = leases
         .get(lease_key(token).as_slice())?
         .map(|value| decode_lease(token, value.value()))
@@ -658,12 +655,6 @@ pub(crate) fn acquire_lease_in_write(
         }
     }
     let stored_lease_count = leases.len()?;
-    let active = list_leases(
-        &leases,
-        key,
-        lease_now_ms,
-        MAX_PHYSICAL_BLOB_LEASES_PER_BLOB,
-    )?;
     if let Some(existing) = existing.filter(|lease| lease.expires_at_ms > lease_now_ms) {
         if !physical_lease_set_is_compatible(&active) {
             return Err(PhysicalBlobStoreError::InvalidRecord);
@@ -710,12 +701,9 @@ pub(crate) fn acquire_lease_in_write(
     record.last_used_at_ms = now_ms;
     validate_record(&record)?;
     let record_value = encode_record(&record)?;
-    let lease_value = encode_lease(&lease)?;
     super::gc::apply_expired_lease_prune_in_write(write, prune)?;
     put_record_row(write, key, record.eligible_after_ms, &record_value)?;
-    write
-        .open_table(LEASES)?
-        .insert(lease_key(token).as_slice(), lease_value.as_slice())?;
+    put_lease_row(write, &lease)?;
     Ok((lease, PhysicalBlobApply::Inserted))
 }
 
@@ -732,6 +720,7 @@ pub(crate) fn release_lease_in_write(
         .get(lease_key(token).as_slice())?
         .map(|value| decode_lease(token, value.value()))
         .transpose()?;
+    drop(leases);
     let Some(lease) = existing else {
         return Err(PhysicalBlobStoreError::RecordMissing);
     };
@@ -746,13 +735,12 @@ pub(crate) fn release_lease_in_write(
     let current = read_record(&records, lease.key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
     require_record_binding(&current, lease.exact_bytes)?;
     let now_ms = use_time(&current, now_ms);
-    let active_after = active_lease_count(&leases, lease.key, lease_now_ms)?
+    let active_after = active_lease_count_in_write(write, lease.key, lease_now_ms)?
         .checked_sub((lease.expires_at_ms > lease_now_ms) as usize)
         .ok_or(PhysicalBlobStoreError::InvalidRecord)?;
     let owners = write.open_table(OWNERS)?;
     let owner_count = owner_count(&owners, lease.key)?;
     drop(owners);
-    drop(leases);
     drop(records);
     let mut record = current;
     record.revision = next_revision(record.revision)?;
@@ -761,9 +749,7 @@ pub(crate) fn release_lease_in_write(
         record.eligible_after_ms = Some(grace_after(now_ms)?.max(record.retain_until_ms));
     }
     write_record(write, &record)?;
-    write
-        .open_table(LEASES)?
-        .remove(lease_key(token).as_slice())?;
+    remove_lease_row(write, token)?;
     Ok((lease, PhysicalBlobApply::Deleted))
 }
 
@@ -817,13 +803,10 @@ pub(crate) fn renew_lease_in_write(
     validate_record(&record)?;
     validate_lease(&lease)?;
     let record_value = encode_record(&record)?;
-    let lease_value = encode_lease(&lease)?;
     drop(records);
     drop(leases);
     put_record_row(write, record.key, record.eligible_after_ms, &record_value)?;
-    write
-        .open_table(LEASES)?
-        .insert(lease_key(token).as_slice(), lease_value.as_slice())?;
+    put_lease_row(write, &lease)?;
     Ok((lease, PhysicalBlobApply::Updated))
 }
 
@@ -950,24 +933,167 @@ fn list_owners(
     }
     Ok(values)
 }
-fn list_leases(
-    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
-    key: PhysicalBlobKey,
-    now_ms: u64,
-    limit: usize,
-) -> Result<Vec<PhysicalBlobLease>, PhysicalBlobStoreError> {
-    let mut values = Vec::new();
-    for row in table.iter()? {
-        let (k, v) = row?;
-        let lease = decode_lease(decode_lease_key(k.value())?, v.value())?;
-        if lease.key == key && lease.expires_at_ms > now_ms {
-            values.push(lease);
-            if values.len() == limit {
-                break;
-            }
-        }
+/// The lease index key of one blob's lease.
+fn lease_blob_key(key: PhysicalBlobKey, token: PhysicalBlobLeaseToken) -> [u8; 48] {
+    let mut out = [0_u8; 48];
+    out[..32].copy_from_slice(key.as_bytes());
+    out[32..].copy_from_slice(token.as_bytes());
+    out
+}
+
+/// The lease index key of a lease that expires at `expires_at_ms`.
+fn lease_expiry_key(expires_at_ms: u64, token: PhysicalBlobLeaseToken) -> [u8; 24] {
+    let mut out = [0_u8; 24];
+    out[..8].copy_from_slice(&expires_at_ms.to_be_bytes());
+    out[8..].copy_from_slice(token.as_bytes());
+    out
+}
+
+/// The token an index key ends with, after `prefix` bytes.
+fn indexed_token(
+    key: &[u8],
+    prefix: usize,
+) -> Result<PhysicalBlobLeaseToken, PhysicalBlobStoreError> {
+    decode_lease_key(
+        key.get(prefix..)
+            .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+    )
+}
+
+/// Writes one lease row and its two index rows. Every lease write goes through here or
+/// [`remove_lease_row`].
+fn put_lease_row(
+    write: &redb::WriteTransaction,
+    lease: &PhysicalBlobLease,
+) -> Result<(), PhysicalBlobStoreError> {
+    let value = encode_lease(lease)?;
+    remove_lease_row(write, lease.token)?;
+    write
+        .open_table(LEASES)?
+        .insert(lease_key(lease.token).as_slice(), value.as_slice())?;
+    index_lease(write, lease)
+}
+
+fn index_lease(
+    write: &redb::WriteTransaction,
+    lease: &PhysicalBlobLease,
+) -> Result<(), PhysicalBlobStoreError> {
+    write.open_table(LEASE_BLOBS)?.insert(
+        lease_blob_key(lease.key, lease.token).as_slice(),
+        [].as_slice(),
+    )?;
+    write.open_table(LEASE_EXPIRIES)?.insert(
+        lease_expiry_key(lease.expires_at_ms, lease.token).as_slice(),
+        [].as_slice(),
+    )?;
+    Ok(())
+}
+
+/// Removes one lease row, if there is one, and its index rows.
+pub(super) fn remove_lease_row(
+    write: &redb::WriteTransaction,
+    token: PhysicalBlobLeaseToken,
+) -> Result<(), PhysicalBlobStoreError> {
+    let mut leases = write.open_table(LEASES)?;
+    let old = leases
+        .remove(lease_key(token).as_slice())?
+        .map(|old| decode_lease(token, old.value()))
+        .transpose()?;
+    drop(leases);
+    if let Some(old) = old {
+        write
+            .open_table(LEASE_BLOBS)?
+            .remove(lease_blob_key(old.key, token).as_slice())?;
+        write
+            .open_table(LEASE_EXPIRIES)?
+            .remove(lease_expiry_key(old.expires_at_ms, token).as_slice())?;
     }
-    Ok(values)
+    Ok(())
+}
+
+/// Derives both lease indexes again when they do not hold one row per lease: they are missing,
+/// or a build that does not keep them wrote the leases. Three row counts otherwise. A lease row
+/// that does not decode fails the operation; the next open drops it.
+pub(super) fn ensure_lease_index_in_write(
+    write: &redb::WriteTransaction,
+) -> Result<(), PhysicalBlobStoreError> {
+    let rows = write.open_table(LEASES)?.len()?;
+    let by_blob = write.open_table(LEASE_BLOBS)?.len()?;
+    let by_expiry = write.open_table(LEASE_EXPIRIES)?.len()?;
+    if by_blob == rows && by_expiry == rows {
+        return Ok(());
+    }
+    write.delete_table(LEASE_BLOBS)?;
+    write.delete_table(LEASE_EXPIRIES)?;
+    write.open_table(LEASE_BLOBS)?;
+    write.open_table(LEASE_EXPIRIES)?;
+    let leases = write.open_table(LEASES)?;
+    for row in leases.iter()? {
+        let (key, value) = row?;
+        index_lease(
+            write,
+            &decode_lease(decode_lease_key(key.value())?, value.value())?,
+        )?;
+    }
+    Ok(())
+}
+
+/// Every lease row of one blob, expired ones included, read through the blob index: never the
+/// other blobs' leases.
+pub(super) fn blob_leases_in_write(
+    write: &redb::WriteTransaction,
+    key: PhysicalBlobKey,
+) -> Result<Vec<PhysicalBlobLease>, PhysicalBlobStoreError> {
+    ensure_lease_index_in_write(write)?;
+    let leases = write.open_table(LEASES)?;
+    let index = write.open_table(LEASE_BLOBS)?;
+    let start = lease_blob_key(key, PhysicalBlobLeaseToken::from_bytes([0; 16]));
+    let end = lease_blob_key(key, PhysicalBlobLeaseToken::from_bytes([u8::MAX; 16]));
+    let mut found = Vec::new();
+    for row in index.range::<&[u8]>(start.as_slice()..=end.as_slice())? {
+        let (index_key, _) = row?;
+        let lease = indexed_lease(&leases, indexed_token(index_key.value(), 32)?)?;
+        if lease.key != key {
+            return Err(PhysicalBlobStoreError::InvalidRecord);
+        }
+        found.push(lease);
+    }
+    Ok(found)
+}
+
+/// Every lease row expired at `lease_now_ms`, read through the expiry index: never a live one.
+pub(super) fn expired_leases_in_write(
+    write: &redb::WriteTransaction,
+    lease_now_ms: u64,
+) -> Result<Vec<PhysicalBlobLease>, PhysicalBlobStoreError> {
+    ensure_lease_index_in_write(write)?;
+    let leases = write.open_table(LEASES)?;
+    let index = write.open_table(LEASE_EXPIRIES)?;
+    let end = lease_expiry_key(
+        lease_now_ms,
+        PhysicalBlobLeaseToken::from_bytes([u8::MAX; 16]),
+    );
+    let mut found = Vec::new();
+    for row in index.range::<&[u8]>(..=end.as_slice())? {
+        let (index_key, _) = row?;
+        let lease = indexed_lease(&leases, indexed_token(index_key.value(), 8)?)?;
+        if lease.expires_at_ms > lease_now_ms {
+            return Err(PhysicalBlobStoreError::InvalidRecord);
+        }
+        found.push(lease);
+    }
+    Ok(found)
+}
+
+/// The lease row an index row names.
+fn indexed_lease(
+    leases: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    token: PhysicalBlobLeaseToken,
+) -> Result<PhysicalBlobLease, PhysicalBlobStoreError> {
+    let value = leases
+        .get(lease_key(token).as_slice())?
+        .ok_or(PhysicalBlobStoreError::InvalidRecord)?;
+    decode_lease(token, value.value())
 }
 pub(super) fn owner_count(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
@@ -975,12 +1101,15 @@ pub(super) fn owner_count(
 ) -> Result<usize, PhysicalBlobStoreError> {
     Ok(list_owners(table, key, MAX_PHYSICAL_BLOB_OWNERS)?.len())
 }
-pub(super) fn active_lease_count(
-    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
+pub(super) fn active_lease_count_in_write(
+    write: &redb::WriteTransaction,
     key: PhysicalBlobKey,
     now_ms: u64,
 ) -> Result<usize, PhysicalBlobStoreError> {
-    Ok(list_leases(table, key, now_ms, MAX_PHYSICAL_BLOB_LEASES_PER_BLOB)?.len())
+    Ok(blob_leases_in_write(write, key)?
+        .iter()
+        .filter(|lease| lease.expires_at_ms > now_ms)
+        .count())
 }
 pub(super) fn physical_lease_set_is_compatible(leases: &[PhysicalBlobLease]) -> bool {
     let mut by_scope = BTreeMap::<PhysicalBlobLeaseScope, (usize, usize)>::new();
@@ -992,20 +1121,6 @@ pub(super) fn physical_lease_set_is_compatible(leases: &[PhysicalBlobLease]) -> 
     by_scope
         .values()
         .all(|(total, writers)| *writers == 0 || (*writers == 1 && *total == 1))
-}
-pub(super) fn all_lease_tokens(
-    table: &impl ReadableTable<&'static [u8], &'static [u8]>,
-    key: PhysicalBlobKey,
-) -> Result<Vec<PhysicalBlobLeaseToken>, PhysicalBlobStoreError> {
-    let mut tokens = Vec::new();
-    for row in table.iter()? {
-        let (k, v) = row?;
-        let token = decode_lease_key(k.value())?;
-        if decode_lease(token, v.value())?.key == key {
-            tokens.push(token)
-        }
-    }
-    Ok(tokens)
 }
 pub(super) fn validate_binding(
     key: PhysicalBlobKey,

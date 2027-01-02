@@ -84,6 +84,8 @@ pub struct Store {
     /// What the checks after open found, and the storage budget's test
     /// override (see [`crate::store_health`]).
     pub(crate) store_health: crate::store_health::StoreHealth,
+    pub(crate) content_resource_policy_cache:
+        crate::content_resource_policy::ContentResourcePolicyCache,
     /// The account-view evidence revision's test oracle: per account, the revision of its last
     /// published checkpoint and the full evidence token then (see `account_view`).
     #[cfg(test)]
@@ -224,6 +226,7 @@ impl Store {
             room_scoped_delivery_buffer: Default::default(),
             local_diagnostic_buffer: Default::default(),
             store_health: crate::store_health::StoreHealth::default(),
+            content_resource_policy_cache: Default::default(),
             #[cfg(test)]
             account_evidence_oracle: Mutex::new(std::collections::BTreeMap::new()),
             content_lease_clock: Instant::now(),

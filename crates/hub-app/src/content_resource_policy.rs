@@ -132,14 +132,20 @@ pub fn replace_content_resource_policy(
     Ok(record)
 }
 
-/// [`resharing_decision`] against the stored settings, without counting what
-/// this device holds: what the serving hot path reads.
+/// [`resharing_decision`] against the settings, without counting what this
+/// device holds: what the serving hot path asks for each written piece. The
+/// settings come from memory, where a save puts them as it commits; only the
+/// first call reads the store.
 pub(crate) fn evaluate_content_resource_runtime(
     app: &HubApp,
     signals: ContentResourceSignals,
     active_serves: u16,
 ) -> Result<(ContentResourcePolicyRecord, ContentResourceDecision), ContentResourcePolicyError> {
-    let policy = app.store().content_resource_policy().get()?;
+    let settings = app.store().content_resource_policy();
+    let policy = match settings.cached() {
+        Some(policy) => policy,
+        None => crate::run_store_work(|| settings.get())?,
+    };
     let decision = resharing_decision(&policy.policy, signals, active_serves);
     Ok((policy, decision))
 }

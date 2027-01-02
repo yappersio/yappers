@@ -1,9 +1,9 @@
 use super::{
-    GC_CLAIMS, LEASES, MAX_PHYSICAL_BLOB_CLAIMS_PAGE, MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, OWNERS,
-    PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply, PhysicalBlobGcClaimToken, PhysicalBlobKey,
-    PhysicalBlobLease, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken,
-    PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobTag, RECORDS, gc,
-    transaction,
+    GC_CLAIMS, LEASE_BLOBS, LEASE_EXPIRIES, LEASES, MAX_PHYSICAL_BLOB_CLAIMS_PAGE,
+    MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, OWNERS, PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply,
+    PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseKind,
+    PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind,
+    PhysicalBlobRecord, PhysicalBlobTag, RECORDS, gc, transaction,
 };
 use hub_core::ids::ContentId;
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
@@ -1598,4 +1598,166 @@ fn a_serve_lease_left_behind_neither_blocks_serving_after_reopen_nor_stays() {
     }
     assert_eq!(lease_rows(&store), 0);
     assert!(store.physical_blobs().is_held(key(1)).unwrap());
+}
+
+fn serve_input(blob: u8, token: [u8; 16], ttl_ms: u64) -> super::PhysicalBlobLeaseInput {
+    super::PhysicalBlobLeaseInput {
+        key: key(blob),
+        exact_bytes: 100,
+        token: PhysicalBlobLeaseToken::from_bytes(token),
+        scope: scoped_scope(blob),
+        kind: PhysicalBlobLeaseKind::Serve,
+        now_ms: 2,
+        ttl_ms,
+    }
+}
+
+/// The rows of the lease table and of its two indexes.
+fn lease_index_rows(write: &redb::WriteTransaction) -> [u64; 3] {
+    [LEASES, LEASE_BLOBS, LEASE_EXPIRIES]
+        .map(|table| write.open_table(table).unwrap().len().unwrap())
+}
+
+/// Taking, renewing and giving back one blob's serve lease decodes the same rows whether the
+/// store holds 8 or 800 leases of other blobs.
+#[test]
+fn a_serve_lease_reads_rows_independent_of_other_blobs_leases() {
+    let measure = |unrelated: u32| {
+        let (_directory, database) = setup();
+        let write = database.begin_write().unwrap();
+        for blob in 1..=41 {
+            transaction::add_owner_in_write(&write, key(blob), 100, scoped(blob), 1).unwrap();
+        }
+        for index in 0..unrelated {
+            let mut token = [0xEE; 16];
+            token[..4].copy_from_slice(&index.to_be_bytes());
+            let blob = 2 + u8::try_from(index % 40).unwrap();
+            transaction::acquire_lease_in_write(&write, serve_input(blob, token, 1_000), 1)
+                .unwrap();
+        }
+        super::PHYSICAL_ROWS_READ.set(0);
+        let token = PhysicalBlobLeaseToken::from_bytes([7; 16]);
+        transaction::acquire_lease_in_write(&write, serve_input(1, [7; 16], 1_000), 1).unwrap();
+        transaction::renew_lease_in_write(&write, token, 3, 2, 1_000).unwrap();
+        transaction::release_lease_in_write(&write, token, 4, 3).unwrap();
+        super::PHYSICAL_ROWS_READ.get()
+    };
+    assert_eq!(measure(800), measure(8));
+}
+
+/// The indexes follow every lease write: one taken, renewed, given back, expired or dropped with
+/// its collected blob leaves exactly one index row per lease in each.
+#[test]
+fn the_lease_indexes_hold_one_row_per_lease() {
+    let (_directory, database) = setup();
+    let write = database.begin_write().unwrap();
+    transaction::add_owner_in_write(&write, key(1), 100, scoped(1), 1).unwrap();
+    transaction::add_owner_in_write(&write, key(2), 100, scoped(2), 1).unwrap();
+    transaction::acquire_lease_in_write(&write, serve_input(1, [3; 16], 10), 1).unwrap();
+    transaction::acquire_lease_in_write(&write, serve_input(1, [4; 16], 50), 1).unwrap();
+    transaction::acquire_lease_in_write(&write, serve_input(2, [5; 16], 10), 1).unwrap();
+    assert_eq!(lease_index_rows(&write), [3; 3]);
+
+    let renewed = PhysicalBlobLeaseToken::from_bytes([3; 16]);
+    transaction::renew_lease_in_write(&write, renewed, 3, 2, 60).unwrap();
+    assert_eq!(lease_index_rows(&write), [3; 3]);
+    // Only the lease nobody renewed is over at 20.
+    gc::prune_expired_leases_in_write(&write, 20, 20).unwrap();
+    assert_eq!(lease_index_rows(&write), [2; 3]);
+    assert!(
+        transaction::blob_leases_in_write(&write, key(2))
+            .unwrap()
+            .is_empty()
+    );
+    transaction::release_lease_in_write(&write, renewed, 21, 21).unwrap();
+    assert_eq!(lease_index_rows(&write), [1; 3]);
+}
+
+/// Leases a build without the indexes wrote still hold their blob: the first operation derives
+/// the indexes, so the blob is not collected under them and they can be given back. Index rows
+/// whose leases that build dropped are gone as well.
+#[test]
+fn the_lease_indexes_are_derived_again_when_missing_or_stale() {
+    let (_directory, database) = setup();
+    let owner = scoped(1);
+    let write = database.begin_write().unwrap();
+    transaction::add_owner_in_write(&write, key(1), 100, owner.clone(), 1).unwrap();
+    transaction::acquire_lease_in_write(&write, serve_input(1, [3; 16], 50), 1).unwrap();
+    write.delete_table(LEASE_BLOBS).unwrap();
+    write.delete_table(LEASE_EXPIRIES).unwrap();
+    write.commit().unwrap();
+
+    let write = database.begin_write().unwrap();
+    let (held, _) = transaction::remove_owner_in_write(&write, key(1), 100, &owner, 2, 2).unwrap();
+    assert_eq!(
+        held.eligible_after_ms, None,
+        "the lease still holds the blob"
+    );
+    assert_eq!(lease_index_rows(&write), [1; 3]);
+    let token = PhysicalBlobLeaseToken::from_bytes([3; 16]);
+    let (_, applied) = transaction::release_lease_in_write(&write, token, 3, 3).unwrap();
+    assert_eq!(applied, PhysicalBlobApply::Deleted);
+
+    transaction::acquire_lease_in_write(&write, serve_input(1, [4; 16], 50), 3).unwrap();
+    write
+        .open_table(LEASES)
+        .unwrap()
+        .remove([4_u8; 16].as_slice())
+        .unwrap();
+    assert_eq!(lease_index_rows(&write), [0, 1, 1]);
+    assert!(
+        transaction::blob_leases_in_write(&write, key(1))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(lease_index_rows(&write), [0; 3]);
+}
+
+/// A store the version before wrote has neither index table and may hold the leases of a process
+/// that ended mid-serve: it opens with its files, drops those leases and serves again.
+#[test]
+fn a_store_without_the_lease_indexes_opens_and_serves() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(Some(directory.path())).unwrap();
+    let path = store.database_path();
+    store
+        .physical_blobs()
+        .add_owner(key(1), 100, scoped(1), 1)
+        .unwrap();
+    store
+        .physical_blobs()
+        .acquire_lease(serve_input(1, [7; 16], 60_000))
+        .unwrap();
+    drop(store);
+    let database = crate::open_database_file(&path, false).unwrap();
+    let write = database.begin_write().unwrap();
+    assert!(write.delete_table(LEASE_BLOBS).unwrap());
+    assert!(write.delete_table(LEASE_EXPIRIES).unwrap());
+    write.commit().unwrap();
+    assert_eq!(
+        database
+            .begin_read()
+            .unwrap()
+            .open_table(LEASES)
+            .unwrap()
+            .len()
+            .unwrap(),
+        1
+    );
+    drop(database);
+
+    let store = crate::Store::open(Some(directory.path())).unwrap();
+    assert_eq!(lease_rows(&store), 0);
+    assert!(store.physical_blobs().is_held(key(1)).unwrap());
+    for _ in 0..2 {
+        store
+            .physical_blobs()
+            .acquire_lease(serve_input(1, [8; 16], 60_000))
+            .unwrap();
+        store
+            .physical_blobs()
+            .release_lease(PhysicalBlobLeaseToken::from_bytes([8; 16]), 3)
+            .unwrap();
+    }
+    assert_eq!(lease_rows(&store), 0);
 }
