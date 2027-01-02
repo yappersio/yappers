@@ -104,6 +104,10 @@ jobs:
         working-directory: apps/desktop
         run: npm run check
 
+      - name: Test the desktop interface
+        working-directory: apps/desktop
+        run: npm run test:unit
+
       # Windowless: pure harness tests and a parse-only scope check of the runtime smoke.
       - name: Check runtime smoke tooling
         working-directory: apps/desktop

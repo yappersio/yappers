@@ -157,8 +157,9 @@ it("opens the DM screen on its own and keeps it across camera updates", async ()
   f.hideStage(); await settle();
   expect(f.registry.wants.at(-1)).toEqual({ key: "d:device:screen", ask: null });
   f.showStage(); await settle();
+  // Once when it was announced, once as its stream began again (generation 3), once as the stage came back.
   expect(f.registry.wants.filter(({ key, ask }) => key === "d:device:screen" && ask !== null))
-    .toHaveLength(2);
+    .toHaveLength(3);
   expect(await f.runtime.watchScreen(peer)).toBe(true);
   f.dispose(); await settle();
 });
