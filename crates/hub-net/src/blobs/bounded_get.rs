@@ -1,6 +1,12 @@
 //! Reject the raw blob size header before iroh can create an import.
 //! Existing partial/complete blobs are untouched on a descriptor mismatch.
-use std::io;
+use std::{
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use bytes::Bytes;
 use iroh::endpoint::{Connection, VarInt};
@@ -13,11 +19,18 @@ use iroh_blobs::{
 pub(super) struct BoundedGet {
     pub connection: Connection,
     pub expected_bytes: u64,
+    /// Set when the connection would not open a stream. iroh-blobs reports that as a local
+    /// failure, as it does a full disk.
+    pub unopened: Arc<AtomicBool>,
 }
 
 impl GetStreamPair for BoundedGet {
     async fn open_stream_pair(self) -> io::Result<StreamPair<impl RecvStream, impl SendStream>> {
-        let (send, recv) = self.connection.open_bi().await?;
+        let (send, recv) = self
+            .connection
+            .open_bi()
+            .await
+            .inspect_err(|_| self.unopened.store(true, Ordering::Release))?;
         Ok(StreamPair::new(
             self.connection.stable_id() as u64,
             CheckedReader {

@@ -115,7 +115,29 @@ async fn an_idle_get_leaves_the_shared_connection_open() {
             "attempt {attempt} closed the shared connection"
         );
     }
+
+    // The holder quits between two GETs: the next one is interrupted, not a fault of this store,
+    // so its download waits for a holder instead of failing for good.
     router.shutdown().await.unwrap();
+    connection.closed().await;
+    let SpaceBlobSpanPreparation::Remote(span) = receiver
+        .prepare_space_blob_span(hash, bytes, 1024 * 1024, &[])
+        .await
+        .unwrap()
+    else {
+        panic!("the ciphertext is missing");
+    };
+    let error = receiver
+        .execute_space_blob_range(connection, span.range)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            BlobStoreError::SpaceBlobFetchInterrupted(BlobFetchInterruption::Broken)
+        ),
+        "{error:?}"
+    );
     fetcher.close().await;
     receiver.shutdown().await.unwrap();
 }

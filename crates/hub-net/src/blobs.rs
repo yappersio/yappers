@@ -14,7 +14,10 @@ use std::{
     ops::Deref,
     path::Path,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
     time::Duration,
 };
@@ -589,6 +592,7 @@ impl FilesystemBlobStore {
         let _operation = self.operations.read().await;
         self.begin_download(prepared.expected_hash, prepared.expected_bytes)
             .await?;
+        let unopened = Arc::new(AtomicBool::new(false));
         let progress = self
             .inner
             .remote()
@@ -596,13 +600,16 @@ impl FilesystemBlobStore {
                 BoundedGet {
                     connection,
                     expected_bytes: prepared.expected_bytes,
+                    unopened: Arc::clone(&unopened),
                 },
                 prepared.get.into_request(),
             )
             .stream();
         // A failed GET stops its own stream only; the shared connection is
         // not closed because another GET may be using it.
-        await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT).await?;
+        await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT)
+            .await
+            .map_err(|error| broken_if_unopened(error, &unopened))?;
         self.verified_space_blob_download_owned(prepared.expected_hash, prepared.expected_bytes)
             .await
     }
@@ -777,6 +784,7 @@ impl FilesystemBlobStore {
             range.expected_bytes,
         )
         .await?;
+        let unopened = Arc::new(AtomicBool::new(false));
         let progress = self
             .inner
             .remote()
@@ -784,13 +792,16 @@ impl FilesystemBlobStore {
                 BoundedGet {
                     connection,
                     expected_bytes: range.expected_bytes,
+                    unopened: Arc::clone(&unopened),
                 },
                 range.get.into_request(),
             )
             .stream();
         // A failed GET stops its own stream only; the shared connection is
         // not closed because another GET may be using it.
-        await_space_blob_get_with_progress(progress, idle_timeout, on_progress).await
+        await_space_blob_get_with_progress(progress, idle_timeout, on_progress)
+            .await
+            .map_err(|error| broken_if_unopened(error, &unopened))
     }
 
     /// How many verified bytes of `hash` this store holds now: a running
@@ -2162,6 +2173,16 @@ async fn await_space_blob_get_with_progress(
             Ok(None) => return Err(BlobStoreError::SpaceBlobFetchClosed),
             Err(_) => return Err(BlobStoreError::SpaceBlobFetchIdleTimeout),
         }
+    }
+}
+
+/// A GET whose connection would not open a stream met a holder that is gone, which a later fetch
+/// may resume past, and no fault of this device's store.
+fn broken_if_unopened(error: BlobStoreError, unopened: &AtomicBool) -> BlobStoreError {
+    if unopened.load(Ordering::Acquire) {
+        BlobStoreError::SpaceBlobFetchInterrupted(BlobFetchInterruption::Broken)
+    } else {
+        error
     }
 }
 
