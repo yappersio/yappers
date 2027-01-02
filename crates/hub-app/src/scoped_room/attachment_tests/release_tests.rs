@@ -495,3 +495,209 @@ async fn a_release_never_touches_the_space_avatar() {
     assert_eq!(collect(&owner).await, 1, "the deleted file alone");
     assert!(!on_disk(&owner, &reference).await);
 }
+
+/// Gives up what holds `reference`'s file here but leaves its bytes, so the next download of it
+/// finds them and has only the keeping left to do.
+async fn unhold(owner: &TestAccount, reference: &ScopedMessageAttachmentReference) {
+    let key = blob(reference);
+    owner
+        .app
+        .store()
+        .physical_blobs()
+        .remove_owners(&[hub_store::PhysicalBlobOwnerRemoval {
+            key,
+            exact_bytes: reference.ciphertext_bytes,
+            owners: owners(owner, key)
+                .into_iter()
+                .map(|kind| hub_store::PhysicalBlobOwner { kind })
+                .collect(),
+            now_ms: 2_000,
+        }])
+        .unwrap();
+    assert!(drop_pin(owner, reference).await);
+}
+
+/// Removes the pin of `reference`'s file: whether there was one.
+async fn drop_pin(owner: &TestAccount, reference: &ScopedMessageAttachmentReference) -> bool {
+    owner
+        .blobs
+        .remove_scoped_attachment_pin_if_hash(hub_net::ScopedAttachmentPin {
+            content_id: reference.content_id,
+            hash: reference.ciphertext_blob_hash,
+        })
+        .await
+        .unwrap()
+}
+
+/// Downloads `reference`'s file of the message `create` through the real fetch.
+async fn download(
+    owner: &TestAccount,
+    room: RoomId,
+    channel: RoomChannelId,
+    create: RoomOperationId,
+    reference: &ScopedMessageAttachmentReference,
+) -> Result<crate::ScopedAttachmentFetchOutcome, ScopedAttachmentFetchError> {
+    let endpoint = hub_net::EndpointConfig::new(
+        iroh::SecretKey::from_bytes(&[78; 32]),
+        hub_net::EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let result = crate::scoped_attachment_fetch::fetch_scoped_attachment_ciphertext(
+        Arc::clone(&owner.app),
+        &endpoint,
+        &owner.blobs,
+        &crate::scoped_room::ScopedRoomSessionClient::disconnected(&owner.app),
+        &crate::scoped_attachment_fetch::ScopedAttachmentFetchGuards::default(),
+        owner.device(),
+        room,
+        channel,
+        create,
+        reference.origin_operation_id,
+        &AttachmentFetchIntent::manual(AttachmentFetchMetadata::from(reference)),
+    )
+    .await;
+    endpoint.close().await;
+    result
+}
+
+/// A download whose last message is deleted after its last byte and before it is kept installs
+/// no owner, leaves no pin and says the message is deleted, and the release finds nothing left
+/// to do.
+#[tokio::test]
+async fn a_download_finished_after_its_message_was_deleted_keeps_nothing() {
+    let owner = Arc::new(TestAccount::create("late-download-deleted").await);
+    let (room, channel) = setup_owned_channel(&owner, 1_000);
+    let (message, reference) = send_file(&owner, room, channel, &[51; 4_096], 1_100).await;
+    unhold(&owner, &reference).await;
+    let deleting = Arc::clone(&owner);
+    let _hook = crate::custody_hook::set(Box::new(move |_: &HubApp, _, _| {
+        delete(&deleting, room, channel, message);
+    }));
+
+    let result = download(&owner, room, channel, message, &reference).await;
+
+    assert!(
+        matches!(result, Err(ScopedAttachmentFetchError::MessageDeleted)),
+        "{result:?}"
+    );
+    assert!(owners(&owner, blob(&reference)).is_empty());
+    assert!(!drop_pin(&owner, &reference).await);
+    assert_eq!(
+        release_deleted_attachments(&owner.app, RELEASE_MS)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+/// The same download is kept while another shown message references the file, and the release of
+/// the deleted one leaves it.
+#[tokio::test]
+async fn a_download_finished_after_one_of_two_messages_was_deleted_is_kept() {
+    let owner = Arc::new(TestAccount::create("late-download-shared").await);
+    let (room, channel) = setup_owned_channel(&owner, 1_000);
+    let (message, reference) = send_file(&owner, room, channel, &[52; 4_096], 1_100).await;
+    reference_again(&owner, room, channel, &reference, 1_200);
+    unhold(&owner, &reference).await;
+    let deleting = Arc::clone(&owner);
+    let _hook = crate::custody_hook::set(Box::new(move |_: &HubApp, _, _| {
+        delete(&deleting, room, channel, message);
+    }));
+
+    download(&owner, room, channel, message, &reference)
+        .await
+        .expect("the other message still shows the file");
+
+    release_deleted_attachments(&owner.app, RELEASE_MS)
+        .await
+        .unwrap();
+    assert_eq!(
+        owners(&owner, blob(&reference)),
+        [PhysicalBlobOwnerKind::ScopedAttachment(
+            reference.content_id
+        )]
+    );
+    assert!(drop_pin(&owner, &reference).await);
+}
+
+/// A refused late download takes away nothing another owner holds: a mirror's copy keeps its
+/// owner and its pin.
+#[tokio::test]
+async fn a_refused_late_download_leaves_a_mirrors_copy() {
+    let owner = Arc::new(TestAccount::create("late-download-mirror").await);
+    let (room, channel) = setup_owned_channel(&owner, 1_000);
+    let (message, reference) = send_file(&owner, room, channel, &[53; 4_096], 1_100).await;
+    unhold(&owner, &reference).await;
+    let hub_net::SpaceBlobFetchPreparation::Local(verified) = owner
+        .blobs
+        .prepare_space_blob_fetch(reference.ciphertext_blob_hash, reference.ciphertext_bytes)
+        .await
+        .unwrap()
+    else {
+        panic!("the bytes are here");
+    };
+    owner
+        .blobs
+        .install_verified_scoped_attachment_pin(
+            &verified,
+            hub_net::ScopedAttachmentPin {
+                content_id: reference.content_id,
+                hash: reference.ciphertext_blob_hash,
+            },
+        )
+        .await
+        .unwrap();
+    let mirror = PhysicalBlobOwnerKind::ScopedAttachmentMirror(reference.content_id);
+    let deleting = Arc::clone(&owner);
+    let kind = mirror.clone();
+    let _hook = crate::custody_hook::set(Box::new(move |app: &HubApp, key, bytes| {
+        app.store()
+            .physical_blobs()
+            .add_owner(
+                key,
+                bytes,
+                hub_store::PhysicalBlobOwner { kind: kind.clone() },
+                2_500,
+            )
+            .unwrap();
+        delete(&deleting, room, channel, message);
+    }));
+
+    let result = download(&owner, room, channel, message, &reference).await;
+
+    assert!(
+        matches!(result, Err(ScopedAttachmentFetchError::MessageDeleted)),
+        "{result:?}"
+    );
+    assert_eq!(owners(&owner, blob(&reference)), [mirror]);
+    assert!(drop_pin(&owner, &reference).await);
+}
+
+/// A download that ends once this account can no longer read the channel -- it was deleted
+/// here, as after leaving or being removed -- keeps nothing either.
+#[tokio::test]
+async fn a_download_finished_after_its_channel_was_closed_keeps_nothing() {
+    let owner = Arc::new(TestAccount::create("late-download-closed").await);
+    let (room, channel) = setup_owned_channel(&owner, 1_000);
+    let (message, reference) = send_file(&owner, room, channel, &[54; 4_096], 1_100).await;
+    unhold(&owner, &reference).await;
+    let closing = Arc::clone(&owner);
+    let _hook = crate::custody_hook::set(Box::new(move |_: &HubApp, _, _| {
+        closing
+            .app
+            .scoped_rooms()
+            .archive_channel(closing.device(), room, channel, 3_000)
+            .unwrap();
+    }));
+
+    let result = download(&owner, room, channel, message, &reference).await;
+
+    assert!(
+        matches!(result, Err(ScopedAttachmentFetchError::Projection(_))),
+        "{result:?}"
+    );
+    assert!(owners(&owner, blob(&reference)).is_empty());
+    assert!(!drop_pin(&owner, &reference).await);
+}

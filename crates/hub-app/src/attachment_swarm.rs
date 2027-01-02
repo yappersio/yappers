@@ -25,8 +25,13 @@
 //!
 //! A delivered span updates the holder's rate, span size and slots. A failed
 //! span frees its remainder for another holder and drops the holder, except a
-//! busy answer (three allowed, with a [`SWARM_BUSY_PAUSE`] rest) and a cut
-//! stream, which only lower its slots. An idle fast holder steals a span from a
+//! busy answer and a cut stream, which only lower its slots. A cut stream drops
+//! the holder at the third in a row; a busy answer never does. The busy holder
+//! rests with jitter, longer each time ([`HolderRests`]), for every download of
+//! this device that asks it, and gives its active place to the next holder
+//! meanwhile. A delivered span clears both counts. A fetch that hears nothing
+//! but busy for its patience ([`SwarmSource::busy_patience`]) ends as exhausted,
+//! so its caller may reach another holder or try again later. An idle fast holder steals a span from a
 //! slow one when the span's measured rate has stayed under a floor for
 //! [`SWARM_STEAL_MIN_SLOW`] and its estimated remainder is over 3 s and over
 //! three times what the fast holder needs; an idle holder with no measured
@@ -69,11 +74,18 @@ pub(crate) const SWARM_SPAN_SECONDS: u64 = 4;
 pub(crate) const SWARM_PARALLEL_HOLDERS: usize = 4;
 /// The most GETs one fetch runs at once (4 holders x 4 slots).
 pub(crate) const SWARM_MAX_GETS: usize = 16;
-/// How long a busy holder, or one waiting on this device's own connection
-/// pool, rests before it is asked again.
+/// The shortest rest of a busy holder, and how long one waiting on this device's
+/// own connection pool rests before it is asked again.
 pub(crate) const SWARM_BUSY_PAUSE: Duration = Duration::from_secs(2);
-/// The busy answers one holder may give in one fetch; the last one drops it.
-pub(crate) const SWARM_BUSY_ANSWERS: u8 = 3;
+/// A busy holder's rest doubles with each busy answer in a row up to this, before
+/// its jitter.
+const SWARM_BUSY_PAUSE_MAX: Duration = Duration::from_secs(8);
+/// How long after its rest a busy holder's count is kept when nothing asks it.
+const SWARM_BUSY_FORGET: Duration = Duration::from_secs(60);
+/// How long a fetch goes on while every holder it has left answers busy.
+pub(crate) const SWARM_BUSY_PATIENCE: Duration = Duration::from_secs(30);
+/// The cut streams in a row that drop a holder.
+const SWARM_CUT_STREAMS: u8 = 3;
 /// The rate at which a holder's slots are raised to four.
 const SWARM_FAST_RATE_BYTES_PER_SECOND: u64 = 1024 * 1024;
 /// The total rate under which a holder's slots are lowered to one.
@@ -128,6 +140,69 @@ pub(crate) struct SpanDelivered {
     pub relayed: bool,
 }
 
+/// The holders that answered busy, and until when each rests. Shared by every
+/// download that may ask them, so one busy answer keeps all of them away and none
+/// counts it again.
+pub(crate) struct HolderRests<K>(Mutex<BTreeMap<K, HolderRest>>);
+
+struct HolderRest {
+    /// The busy answers in a row, each after the rest of the one before.
+    answers: u32,
+    until: Instant,
+}
+
+impl<K> Default for HolderRests<K> {
+    fn default() -> Self {
+        Self(Mutex::new(BTreeMap::new()))
+    }
+}
+
+impl<K: Ord + Copy> HolderRests<K> {
+    fn rests(&self) -> std::sync::MutexGuard<'_, BTreeMap<K, HolderRest>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Until when `holder` rests, `None` once it may be asked.
+    pub(crate) fn until(&self, holder: K, now: Instant) -> Option<Instant> {
+        self.rests()
+            .get(&holder)
+            .map(|rest| rest.until)
+            .filter(|until| *until > now)
+    }
+
+    /// `holder` answered busy: it rests from `now`, its jitter drawn from `draw`.
+    /// An answer to a request sent before the current rest began changes nothing.
+    pub(crate) fn note_busy(&self, holder: K, now: Instant, draw: u64) {
+        let mut rests = self.rests();
+        rests.retain(|_, rest| rest.until + SWARM_BUSY_FORGET > now);
+        let answers = match rests.get(&holder) {
+            Some(rest) if rest.until > now => return,
+            Some(rest) => rest.answers.saturating_add(1),
+            None => 1,
+        };
+        let until = now + busy_rest(answers, draw);
+        rests.insert(holder, HolderRest { answers, until });
+    }
+
+    /// `holder` delivered: it has room again, and its count starts over.
+    pub(crate) fn note_served(&self, holder: K) {
+        self.rests().remove(&holder);
+    }
+}
+
+/// The rest after the `answers`th busy answer in a row: [`SWARM_BUSY_PAUSE`]
+/// doubled for each one before, up to [`SWARM_BUSY_PAUSE_MAX`], and up to half of
+/// it again by `draw`, so the devices one holder refused together do not return
+/// together.
+fn busy_rest(answers: u32, draw: u64) -> Duration {
+    let base = SWARM_BUSY_PAUSE
+        .saturating_mul(2_u32.saturating_pow(answers.saturating_sub(1)))
+        .min(SWARM_BUSY_PAUSE_MAX);
+    base + base / 2 * u32::try_from(draw % 1_000).unwrap_or(0) / 1_000
+}
+
 /// Where [`fetch_from_holders`] plans and fetches.
 pub(crate) trait SwarmSource: Send + Sync + 'static {
     type Holder: Copy + Send + 'static;
@@ -164,6 +239,21 @@ pub(crate) trait SwarmSource: Send + Sync + 'static {
     /// serve it now, so it is asked again later instead of dropped.
     fn busy(failure: &Self::Failure) -> bool;
 
+    /// Until when `holder` rests after a busy answer to any download of this
+    /// device ([`HolderRests::until`]).
+    fn resting_until(&self, holder: Self::Holder, now: Instant) -> Option<Instant>;
+
+    /// `holder` answered busy ([`HolderRests::note_busy`]).
+    fn note_busy(&self, holder: Self::Holder, now: Instant);
+
+    /// `holder` delivered a span ([`HolderRests::note_served`]).
+    fn note_served(&self, holder: Self::Holder);
+
+    /// How long the fetch goes on while every holder left answers busy.
+    fn busy_patience(&self) -> Duration {
+        SWARM_BUSY_PATIENCE
+    }
+
     /// Whether `failure` is this device's own connection pool being full. The
     /// holder is fine, so it waits for a local slot without spending either
     /// its busy or its cut-stream answers.
@@ -171,9 +261,9 @@ pub(crate) trait SwarmSource: Send + Sync + 'static {
         false
     }
 
-    /// Whether `failure` was the provider cutting the stream, which lowers the
-    /// holder's slots instead of dropping it.
-    fn rate_limited(failure: &Self::Failure) -> bool;
+    /// Whether `failure` was the stream breaking, which lowers the holder's slots
+    /// and drops it only when it repeats.
+    fn cut(failure: &Self::Failure) -> bool;
 
     /// Whether `failure` was a GET that stopped making progress.
     fn stalled(_failure: &Self::Failure) -> bool {
@@ -206,24 +296,28 @@ pub(crate) enum SwarmOutcome<Done, Holder, F> {
         done: Done,
         served_by: Option<Holder>,
     },
-    /// Every holder was dropped first, each for the failure listed, in order.
+    /// Every holder was dropped, each for the failure listed, in order, or those
+    /// left only answered busy, the last such answer listed last.
     Exhausted(Vec<SwarmFailure<F>>),
 }
 
 struct HolderState<H> {
     holder: H,
     /// Whether this holder holds one of the [`SWARM_PARALLEL_HOLDERS`]
-    /// active places.
+    /// active places. A resting busy holder gives its place up.
     started: bool,
     slots: usize,
     active: usize,
     rate_bytes_per_second: Option<u64>,
     span_bytes: u64,
-    busy_answers: u8,
-    limited_answers: u8,
+    /// The cut streams since the last delivered span.
+    cut_streams: u8,
+    /// The spans delivered since the last busy answer or cut stream.
     delivered_spans: u32,
     relayed: bool,
     dropped: bool,
+    /// Until when the holder rests after a busy answer ([`HolderRests`]).
+    busy_until: Option<Instant>,
     rest_until: Option<Instant>,
     /// Whether a span was stolen from this holder in this fetch. Such a
     /// holder does not steal another span while it has no measured rate.
@@ -239,11 +333,11 @@ impl<H> HolderState<H> {
             active: 0,
             rate_bytes_per_second: None,
             span_bytes,
-            busy_answers: 0,
-            limited_answers: 0,
+            cut_streams: 0,
             delivered_spans: 0,
             relayed: false,
             dropped: false,
+            busy_until: None,
             rest_until: None,
             span_stolen: false,
         }
@@ -254,6 +348,14 @@ impl<H> HolderState<H> {
             && !self.dropped
             && self.active < self.slots
             && self.rest_until.is_none_or(|until| until <= now)
+            && self.busy_until.is_none_or(|until| until <= now)
+    }
+
+    /// The holder had no room for a span, or cut one: it gets one fewer at once,
+    /// and its slots rise again only after further deliveries.
+    fn lower_slots(&mut self) {
+        self.slots = self.slots.saturating_sub(1).max(1);
+        self.delivered_spans = 0;
     }
 
     /// The next span size: the measured payload rate times
@@ -265,6 +367,7 @@ impl<H> HolderState<H> {
             .max(1);
         self.rate_bytes_per_second = Some(rate);
         self.span_bytes = span_for_rate(rate);
+        self.cut_streams = 0;
         self.delivered_spans = self.delivered_spans.saturating_add(1);
         if delivered.relayed {
             self.relayed = true;
@@ -279,21 +382,23 @@ impl<H> HolderState<H> {
     }
 }
 
-/// Gives an active place to the next holder that has not held one yet, after
-/// a held place was dropped. At most [`SWARM_PARALLEL_HOLDERS`] holders are
-/// started at once.
-fn start_next_holder<H>(states: &mut [HolderState<H>]) {
-    if states
+/// Takes the active places of the resting busy holders and gives every free one
+/// to the next holder in order that is neither dropped nor resting. At most
+/// [`SWARM_PARALLEL_HOLDERS`] holders hold a place at once.
+fn fill_places<H>(states: &mut [HolderState<H>]) {
+    for state in states.iter_mut() {
+        if state.busy_until.is_some() {
+            state.started = false;
+        }
+    }
+    let held = states
         .iter()
         .filter(|state| state.started && !state.dropped)
-        .count()
-        >= SWARM_PARALLEL_HOLDERS
-    {
-        return;
-    }
-    if let Some(state) = states
+        .count();
+    for state in states
         .iter_mut()
-        .find(|state| !state.started && !state.dropped)
+        .filter(|state| !state.started && !state.dropped && state.busy_until.is_none())
+        .take(SWARM_PARALLEL_HOLDERS.saturating_sub(held))
     {
         state.started = true;
     }
@@ -427,13 +532,13 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
         .into_iter()
         .map(|holder| HolderState::new(holder, initial_slots, first_span))
         .collect();
-    for _ in 0..SWARM_PARALLEL_HOLDERS {
-        start_next_holder(&mut states);
-    }
     let mut running: JoinSet<AttemptOutcome<S::Holder, S::Failure>> = JoinSet::new();
     let mut attempts: BTreeMap<u64, Attempt<S::Holder>> = BTreeMap::new();
     let mut in_flight: Vec<Range<u64>> = Vec::new();
     let mut failures = Vec::new();
+    // The last busy answer, and since when nothing but busy answers came.
+    let mut last_busy = None;
+    let mut busy_since: Option<Instant> = None;
     let mut served_by = None;
     let mut next_attempt = 0_u64;
     let mut empty_plans = 0_u8;
@@ -443,6 +548,11 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
     steal_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
+        let now = Instant::now();
+        for state in &mut states {
+            state.busy_until = source.resting_until(state.holder, now);
+        }
+        fill_places(&mut states);
         // Hand out every span a free slot can take.
         let mut whole = None;
         while running.len() < SWARM_MAX_GETS {
@@ -515,16 +625,25 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
                 return Ok(SwarmOutcome::Exhausted(failures));
             }
             let now = Instant::now();
-            match states
+            let mut wake = states
                 .iter()
-                .filter(|state| !state.dropped && state.active < state.slots)
-                .filter_map(|state| state.rest_until)
+                .filter(|state| !state.dropped)
+                .filter_map(|state| state.rest_until.max(state.busy_until))
                 .filter(|until| *until > now)
                 .min()
+                .unwrap_or(now + SWARM_PLAN_RETRY);
+            if states
+                .iter()
+                .all(|state| state.dropped || state.busy_until.is_some_and(|until| until > now))
             {
-                Some(until) => tokio::time::sleep_until(until).await,
-                None => tokio::time::sleep(SWARM_PLAN_RETRY).await,
+                let gives_up = *busy_since.get_or_insert(now) + source.busy_patience();
+                if now >= gives_up {
+                    failures.extend(last_busy.map(SwarmFailure::Source));
+                    return Ok(SwarmOutcome::Exhausted(failures));
+                }
+                wake = wake.min(gives_up);
             }
+            tokio::time::sleep_until(wake).await;
             continue;
         }
 
@@ -541,7 +660,9 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
                 match result {
                     AttemptResult::Delivered(delivered) => {
                         empty_plans = 0;
+                        busy_since = None;
                         served_by.get_or_insert(attempt.holder);
+                        source.note_served(attempt.holder);
                         state.note_delivery(&delivered);
                     }
                     AttemptResult::Failed(failure) => {
@@ -551,15 +672,14 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
                         }
                         if S::waits_for_local_slot(&failure) {
                             state.rest_until = Some(Instant::now() + SWARM_BUSY_PAUSE);
-                        } else if S::busy(&failure)
-                            && state.busy_answers.saturating_add(1) < SWARM_BUSY_ANSWERS
-                        {
-                            state.busy_answers = state.busy_answers.saturating_add(1);
-                            state.rest_until = Some(Instant::now() + SWARM_BUSY_PAUSE);
-                        } else if S::rate_limited(&failure) {
-                            state.slots = state.slots.saturating_sub(1).max(1);
-                            state.limited_answers = state.limited_answers.saturating_add(1);
-                            if state.limited_answers >= SWARM_BUSY_ANSWERS {
+                        } else if S::busy(&failure) {
+                            source.note_busy(attempt.holder, Instant::now());
+                            state.lower_slots();
+                            last_busy = Some(failure);
+                        } else if S::cut(&failure) {
+                            state.lower_slots();
+                            state.cut_streams = state.cut_streams.saturating_add(1);
+                            if state.cut_streams >= SWARM_CUT_STREAMS {
                                 state.dropped = true;
                                 failures.push(SwarmFailure::Source(failure));
                             }
@@ -572,7 +692,6 @@ pub(crate) async fn fetch_from_holders<S: SwarmSource>(
                         source.note_retry();
                     }
                 }
-                start_next_holder(&mut states);
             }
             _ = steal_check.tick() => {
                 if nothing_to_hand_out {
@@ -758,6 +877,7 @@ mod tests {
         holders: BTreeMap<u8, Behaviour>,
         rtt: Duration,
         plan_nothing: bool,
+        rests: Arc<HolderRests<u8>>,
         state: Mutex<TestState>,
     }
 
@@ -768,8 +888,26 @@ mod tests {
                 holders: holders.iter().copied().collect(),
                 rtt,
                 plan_nothing: false,
+                rests: Arc::default(),
                 state: Mutex::new(TestState::default()),
             })
+        }
+
+        /// The same source, sharing `rests` with the device's other downloads.
+        fn sharing(self: Arc<Self>, rests: &Arc<HolderRests<u8>>) -> Arc<Self> {
+            let mut source = Arc::try_unwrap(self).ok().unwrap();
+            source.rests = Arc::clone(rests);
+            Arc::new(source)
+        }
+
+        /// When `holder` was asked, each time.
+        fn asked_at(&self, holder: u8) -> Vec<Instant> {
+            self.state()
+                .asked
+                .iter()
+                .filter(|(asked, _, _)| *asked == holder)
+                .map(|(_, _, at)| *at)
+                .collect()
         }
 
         fn state(&self) -> std::sync::MutexGuard<'_, TestState> {
@@ -1049,8 +1187,20 @@ mod tests {
             *failure == "pool full"
         }
 
-        fn rate_limited(_failure: &&'static str) -> bool {
+        fn cut(_failure: &&'static str) -> bool {
             false
+        }
+
+        fn resting_until(&self, holder: u8, now: Instant) -> Option<Instant> {
+            self.rests.until(holder, now)
+        }
+
+        fn note_busy(&self, holder: u8, now: Instant) {
+            self.rests.note_busy(holder, now, 0);
+        }
+
+        fn note_served(&self, holder: u8) {
+            self.rests.note_served(holder);
         }
     }
 
@@ -1542,9 +1692,144 @@ mod tests {
         assert!(state.asked[2].2 - state.asked[1].2 >= SWARM_BUSY_PAUSE);
     }
 
+    /// A holder that stays busy past three answers is not spent: each rest is
+    /// longer, and it serves once it has room.
+    #[tokio::test(start_paused = true)]
+    async fn a_holder_busy_past_three_answers_still_serves() {
+        let source = TestSource::new(
+            MIB,
+            &[(1, Behaviour::BusyFor(4))],
+            Duration::from_millis(10),
+        );
+        let outcome = fetch_from_holders(Arc::clone(&source), vec![1])
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            SwarmOutcome::Whole {
+                served_by: Some(1),
+                ..
+            }
+        ));
+        let asked = source.asked_at(1);
+        let rests: Vec<u64> = asked
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).as_secs())
+            .collect();
+        assert_eq!(rests, [2, 4, 8, 8]);
+        assert!(
+            source.rests.rests().is_empty(),
+            "the delivered span cleared its count"
+        );
+    }
+
+    /// One busy answer keeps every download of this device away from the holder
+    /// until its rest is over.
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_holders_rest_is_shared_by_this_devices_downloads() {
+        let rests = Arc::default();
+        let rtt = Duration::from_millis(10);
+        let first = TestSource::new(MIB, &[(1, Behaviour::BusyFor(1))], rtt).sharing(&rests);
+        let second =
+            TestSource::new(MIB, &[(1, Behaviour::Delivers(8 * MIB))], rtt).sharing(&rests);
+        let started = Instant::now();
+        let later = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            fetch_from_holders(Arc::clone(&second), vec![1]).await
+        };
+        let (one, two) = tokio::join!(fetch_from_holders(Arc::clone(&first), vec![1]), later);
+        assert!(matches!(one.unwrap(), SwarmOutcome::Whole { .. }));
+        assert!(matches!(two.unwrap(), SwarmOutcome::Whole { .. }));
+        let asked = second.asked_at(1);
+        assert_eq!(asked.len(), 1);
+        assert!(
+            asked[0] - started >= SWARM_BUSY_PAUSE,
+            "the second download asked a resting holder after {:?}",
+            asked[0] - started
+        );
+    }
+
+    /// The spans one crowded holder refuses together count as one busy answer,
+    /// a later one counts further, and a delivery starts the count over. The
+    /// jitter adds at most half a rest.
+    #[tokio::test(start_paused = true)]
+    async fn refusals_during_a_rest_count_once_and_a_delivery_clears_them() {
+        let rests = HolderRests::default();
+        let now = Instant::now();
+        for _ in 0..4 {
+            rests.note_busy(1_u8, now, 0);
+        }
+        assert_eq!(rests.until(1, now), Some(now + Duration::from_secs(2)));
+        assert_eq!(rests.until(2, now), None);
+
+        let later = now + Duration::from_secs(2);
+        assert_eq!(rests.until(1, later), None);
+        rests.note_busy(1, later, 0);
+        assert_eq!(rests.until(1, later), Some(later + Duration::from_secs(4)));
+        rests.note_served(1);
+        assert_eq!(rests.until(1, later), None);
+        rests.note_busy(1, later, 999);
+        let rest = rests.until(1, later).unwrap() - later;
+        assert!(rest > Duration::from_secs(2) && rest < Duration::from_secs(3));
+
+        rests.note_busy(2, later + Duration::from_secs(120), 0);
+        assert_eq!(rests.rests().len(), 1, "a holder nothing asks is forgotten");
+    }
+
+    /// Four busy holders give their places up, so the fifth is asked at once.
+    #[tokio::test(start_paused = true)]
+    async fn busy_holders_leave_their_places_to_the_next_holder() {
+        let busy = Behaviour::BusyFor(u8::MAX);
+        let source = TestSource::new(
+            MIB,
+            &[
+                (1, busy),
+                (2, busy),
+                (3, busy),
+                (4, busy),
+                (5, Behaviour::Delivers(8 * MIB)),
+            ],
+            Duration::from_millis(10),
+        );
+        let started = Instant::now();
+        let outcome = fetch_from_holders(Arc::clone(&source), vec![1, 2, 3, 4, 5])
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            SwarmOutcome::Whole {
+                served_by: Some(5),
+                ..
+            }
+        ));
+        assert!(started.elapsed() < SWARM_BUSY_PAUSE);
+    }
+
+    /// A fetch whose only holder stays busy ends after its patience, with the
+    /// busy answer as its reason, so its caller can try elsewhere or later.
+    #[tokio::test(start_paused = true)]
+    async fn a_fetch_that_only_hears_busy_ends_after_its_patience() {
+        let source = TestSource::new(
+            MIB,
+            &[(1, Behaviour::BusyFor(u8::MAX))],
+            Duration::from_millis(10),
+        );
+        let started = Instant::now();
+        let outcome = fetch_from_holders(Arc::clone(&source), vec![1])
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            SwarmOutcome::Exhausted(failures)
+                if matches!(failures.as_slice(), [SwarmFailure::Source("busy")])
+        ));
+        assert_eq!(started.elapsed(), SWARM_BUSY_PATIENCE);
+        assert_eq!(source.asked_at(1).len(), 6);
+    }
+
     /// A full local connection pool is not a busy holder: it waits for a
-    /// slot for ten seconds, is asked more than the three busy answers, and
-    /// still completes instead of being dropped.
+    /// slot for ten seconds, asking again after each pause, and still
+    /// completes instead of being dropped.
     #[tokio::test(start_paused = true)]
     async fn a_pool_full_holder_waits_ten_seconds_and_completes() {
         let source = TestSource::new(
@@ -1565,7 +1850,7 @@ mod tests {
         ));
         let state = source.state();
         assert!(
-            state.asked.len() > usize::from(SWARM_BUSY_ANSWERS),
+            state.asked.len() > 3,
             "the holder was dropped after {} answers",
             state.asked.len()
         );
