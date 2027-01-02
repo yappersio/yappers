@@ -12,7 +12,7 @@ use hub_crypto::{MAX_WEBXDC_STORAGE_PLAINTEXT_BYTES, OsEntropy, WebxdcStorageKey
 use hub_store::WebxdcInstance;
 use serde::{Deserialize, Serialize};
 
-use super::{DesktopState, DesktopStateError, StartupAccount};
+use super::{DesktopState, DesktopStateError, StartupAccount, yapp_outgoing::AuthorError};
 
 /// The bytes one instance may keep in its `localStorage` map: keys and values.
 pub(crate) const WEBXDC_STORAGE_QUOTA_BYTES: usize = 5 * 1024 * 1024;
@@ -28,7 +28,9 @@ struct StoredStorage {
 
 /// What opening a runner needs from the host: the bound account, the instance
 /// record, its decrypted bundle, every stored update (the page replays from
-/// the serial the app passes), and the persisted storage map.
+/// the serial the app passes), and the storage map. The map is read only once the view's slot
+/// is taken ([`DesktopState::webxdc_storage_load`]), so a delete of the Yapp's data is either
+/// before the read or closes the view.
 pub(crate) struct WebxdcPreparedStorage {
     pub(crate) account: AccountId,
     pub(crate) key: WebxdcStorageKey,
@@ -43,6 +45,17 @@ pub(crate) struct WebxdcPreparedStorage {
     /// `send_message` and write access there.
     pub(crate) can_write: bool,
     pub(crate) bundle: Vec<u8>,
+}
+
+/// What [`DesktopState::webxdc_author`] authors.
+pub(super) enum Authoring<'a> {
+    New {
+        payload: &'a str,
+        summary: &'a str,
+        checkpoint: bool,
+    },
+    /// An update a page was told is accepted; it stops waiting once it is authored.
+    Accepted(&'a hub_store::WebxdcWaitingUpdate),
 }
 
 /// Webxdc S6: what [`DesktopState::webxdc_app_room`] reads of an app room.
@@ -420,10 +433,9 @@ impl DesktopState {
         result
     }
 
-    /// Open the persisted storage for `instance`, its record and bundle, and
+    /// What an open of `instance` needs but its storage map: its record and bundle, and
     /// every stored update. The device is unlocked
-    /// outside every lock, then revalidated under the read lock that serves the
-    /// row.
+    /// outside every lock, then revalidated under the read lock.
     pub(crate) async fn webxdc_storage_open(
         &self,
         instance_hex: &str,
@@ -585,38 +597,12 @@ impl DesktopState {
         let key = WebxdcStorageKey::for_device(device.signing_device());
         let address_key = hub_crypto::WebxdcAddressKey::for_instance_salt(&record.salt);
         let self_addr = address_key.account_addr(account);
-        // A row of another version reads as unreadable, as one that does not open.
-        let row = match self
-            .app
-            .store()
-            .webxdc_storage()
-            .load(account, instance_hex)
-        {
-            Ok(row) => row,
-            Err(hub_store::WebxdcStorageStoreError::Corrupt(_)) => Some(Vec::new()),
-            Err(_) => return Err(WebxdcHostError::Storage),
-        };
-        // HUNT-apps-3: an unreadable saved row starts this one app's storage fresh instead of
-        // keeping the app closed for ever; every other app keeps its own.
-        let local = match row.map(|sealed| open_storage_row(&key, account, instance_hex, &sealed)) {
-            Some(Ok(local)) => local,
-            Some(Err(_)) => {
-                tracing::warn!("an unreadable mini app storage row starts fresh");
-                self.app
-                    .store()
-                    .webxdc_storage()
-                    .delete(account, instance_hex)
-                    .map_err(|_| WebxdcHostError::Storage)?;
-                BTreeMap::new()
-            }
-            None => BTreeMap::new(),
-        };
         drop(operation);
         device.lock();
         Ok(WebxdcPreparedStorage {
             account,
             key,
-            local,
+            local: BTreeMap::new(),
             self_addr,
             lock: webxdc_lock_target(&record),
             record,
@@ -624,6 +610,34 @@ impl DesktopState {
             can_write,
             bundle,
         })
+    }
+
+    /// The storage map `instance_hex` opens with. HUNT-apps-3: a row this build cannot read (a
+    /// damaged one, or a newer build's) is set aside, and this one app's storage starts fresh
+    /// instead of keeping the app closed for ever; every other app keeps its own.
+    pub(crate) fn webxdc_storage_load(
+        &self,
+        account: AccountId,
+        instance_hex: &str,
+        key: &WebxdcStorageKey,
+    ) -> Result<BTreeMap<String, String>, WebxdcHostError> {
+        let storage = self.app.store().webxdc_storage();
+        let sealed = match storage.load(account, instance_hex) {
+            Ok(None) => return Ok(BTreeMap::new()),
+            Ok(Some(sealed)) => Some(sealed),
+            Err(hub_store::WebxdcStorageStoreError::Corrupt(_)) => None,
+            Err(_) => return Err(WebxdcHostError::Storage),
+        };
+        if let Some(local) =
+            sealed.and_then(|sealed| open_storage_row(key, account, instance_hex, &sealed).ok())
+        {
+            return Ok(local);
+        }
+        tracing::warn!("an unreadable mini app storage row is set aside");
+        storage
+            .set_aside(account, instance_hex, super::now_ms())
+            .map_err(|_| WebxdcHostError::Storage)?;
+        Ok(BTreeMap::new())
     }
 
     /// Prepare an instance for the hostile probe: fixed salt, no DM, a synthetic
@@ -646,33 +660,15 @@ impl DesktopState {
         }
         let account = device.identity().account_id();
         let instance = hub_core::webxdc::dm_instance_id(account, PROBE_PEER, salt);
-        let instance_hex = &hub_app::webxdc::encode_instance_hex(&instance);
         let address_key = hub_crypto::WebxdcAddressKey::for_instance_salt(salt);
         let self_addr = address_key.account_addr(account);
         let key = WebxdcStorageKey::for_device(device.signing_device());
-        let row = self
-            .app
-            .store()
-            .webxdc_storage()
-            .load(account, instance_hex)
-            .map_err(|_| WebxdcHostError::Storage)?;
         drop(operation);
         device.lock();
-        let local = match row {
-            Some(sealed) => {
-                let plaintext = key
-                    .open(account, instance_hex, &sealed)
-                    .map_err(|_| WebxdcHostError::Corrupt)?;
-                let stored: StoredStorage =
-                    serde_json::from_slice(&plaintext).map_err(|_| WebxdcHostError::Corrupt)?;
-                stored.local
-            }
-            None => BTreeMap::new(),
-        };
         Ok(WebxdcPreparedStorage {
             account,
             key,
-            local,
+            local: BTreeMap::new(),
             self_addr,
             record: probe_record(account, instance, *salt)?,
             peer: Some(PROBE_PEER),
@@ -856,19 +852,6 @@ impl DesktopState {
         result
     }
 
-    /// ADR 0069: this device sent `instance_hex`, so it alone hosts it.
-    pub(crate) fn webxdc_mark_hosted(&self, instance_hex: &str) -> Result<(), WebxdcHostError> {
-        let account = self
-            .event_account_id()
-            .ok_or(WebxdcHostError::StateUnavailable)?;
-        let instance =
-            decode_instance_hex(instance_hex).ok_or(WebxdcHostError::InstanceUnavailable)?;
-        self.app
-            .webxdc()
-            .mark_hosted(account, &instance)
-            .map_err(|_| WebxdcHostError::StateUnavailable)
-    }
-
     /// ADR 0069: whether this device hosts `record`: its own account sent it, from this device.
     pub(crate) fn webxdc_is_host(&self, record: &WebxdcInstance) -> bool {
         record.created_by == record.account
@@ -920,8 +903,9 @@ impl DesktopState {
     }
 
     /// Author one mini app update and send it to the instance's peer. `key` is
-    /// the open view's sealing key. A `checkpoint` (`webxdc.yappers.sendCheckpoint`) releases
-    /// this device's earlier updates of the instance and frees its share.
+    /// this device's sealing key. A `checkpoint` (`webxdc.yappers.sendCheckpoint`) releases
+    /// this device's earlier updates of the instance and frees its share. Once it is authored the
+    /// update is out: a DM's friend packet that cannot be queued now stays owed.
     pub(crate) async fn webxdc_send_update(
         &self,
         instance_hex: String,
@@ -942,72 +926,120 @@ impl DesktopState {
             .instance(account, &instance)
             .map_err(super::map_webxdc_error)?
             .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
-        if record.is_lane() {
-            return self
-                .webxdc_send_channel_update(&record, &payload, &summary, checkpoint)
-                .await;
-        }
-        let (peer, draft) = {
-            let _operation = self.operations.write().await;
-            let StartupAccount::Ready(identity) = self.ready_account()? else {
-                unreachable!("ready_account returned a non-ready account")
-            };
-            let draft = self
-                .app
-                .webxdc()
-                .author_update(
-                    identity.account_id(),
-                    &instance,
-                    identity.device_id(),
-                    key,
-                    &payload,
-                    &summary,
-                    checkpoint,
-                )
-                .map_err(super::map_webxdc_error)?;
-            let peer = draft.peer;
-            let draft = hub_app::DirectMessageDraft {
-                content_type: hub_core::wire::ContentType::new(draft.content_type)
-                    .map_err(|_| DesktopStateError::Webxdc("webxdc_invalid_request"))?,
-                payload: draft.payload,
-            };
-            (peer, draft)
+        let authoring = Authoring::New {
+            payload: &payload,
+            summary: &summary,
+            checkpoint,
         };
-        self.send_packet_for_request(peer, draft, None).await?;
+        self.webxdc_author(&record, key, authoring).await?;
+        if !record.is_lane() {
+            self.yapp_send_owed_now(account, key).await;
+        }
         Ok(())
     }
 
-    /// Webxdc S5: author one update of a channel instance as an `APP_UPDATE` lane object
-    /// of this device's writer lane; the channel's own sync carries it to the members.
-    async fn webxdc_send_channel_update(
+    /// Authors one update of `record`: in a DM the stored update with the friend packet it owes,
+    /// in a channel or app room an `APP_UPDATE` lane object of this device's writer lane, which
+    /// the channel's own sync carries to the members.
+    pub(super) async fn webxdc_author(
         &self,
         record: &WebxdcInstance,
-        payload: &str,
-        summary: &str,
-        checkpoint: bool,
-    ) -> Result<(), DesktopStateError> {
+        key: &WebxdcStorageKey,
+        authoring: Authoring<'_>,
+    ) -> Result<(), AuthorError> {
+        if record.is_lane() {
+            return self.webxdc_author_channel_update(record, authoring).await;
+        }
+        let _operation = self.operations.write().await;
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            unreachable!("ready_account returned a non-ready account")
+        };
+        let (account, device) = (identity.account_id(), identity.device_id());
+        if account != record.account {
+            return Err(DesktopStateError::Webxdc("webxdc_unavailable").into());
+        }
+        let authored = hub_app::run_store_work(|| {
+            let webxdc = self.app.webxdc();
+            match authoring {
+                Authoring::New {
+                    payload,
+                    summary,
+                    checkpoint,
+                } => webxdc.author_update(
+                    account,
+                    &record.instance,
+                    device,
+                    key,
+                    payload,
+                    summary,
+                    checkpoint,
+                ),
+                Authoring::Accepted(waiting) => {
+                    webxdc.author_accepted_update(account, &record.instance, device, key, waiting)
+                }
+            }
+        });
+        match authored {
+            Ok(_) => Ok(()),
+            Err(hub_app::webxdc::WebxdcError::TooFast { retry_at_ms }) => Err(AuthorError::Paced {
+                retry_at_ms,
+                error: super::map_webxdc_error(hub_app::webxdc::WebxdcError::TooFast {
+                    retry_at_ms,
+                }),
+            }),
+            Err(error) => Err(super::map_webxdc_error(error).into()),
+        }
+    }
+
+    async fn webxdc_author_channel_update(
+        &self,
+        record: &WebxdcInstance,
+        authoring: Authoring<'_>,
+    ) -> Result<(), AuthorError> {
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
             .await?;
         let _operation = self.operations.write().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
-            return Err(DesktopStateError::Webxdc("webxdc_unavailable"));
+            return Err(DesktopStateError::Webxdc("webxdc_unavailable").into());
         }
         let result = hub_app::run_store_work(|| {
             let now = hub_core::time::unix_now_ms_saturating();
             let rooms = self.app.scoped_rooms();
             let device = device.signing_device();
-            if checkpoint {
-                rooms.send_channel_app_checkpoint(device, record, payload, summary, now)
-            } else {
-                rooms.send_channel_app_update(device, record, payload, summary, now)
+            match authoring {
+                Authoring::New {
+                    payload,
+                    summary,
+                    checkpoint: true,
+                } => rooms
+                    .send_channel_app_checkpoint(device, record, payload, summary, now)
+                    .map(|_| ()),
+                Authoring::New {
+                    payload,
+                    summary,
+                    checkpoint: false,
+                } => rooms
+                    .send_channel_app_update(device, record, payload, summary, now)
+                    .map(|_| ()),
+                Authoring::Accepted(waiting) => {
+                    rooms.send_accepted_channel_app_update(device, record, waiting, now)
+                }
             }
-            .map(|_| ())
-            .map_err(super::scoped_spaces::map_scoped_room_error)
         });
         device.lock();
-        result
+        result.map_err(|error| {
+            let retry_at_ms = match &error {
+                hub_app::ScopedRoomError::SendPaced { retry_at_ms, .. } => Some(*retry_at_ms),
+                _ => None,
+            };
+            let error = super::scoped_spaces::map_scoped_room_error(error);
+            match retry_at_ms {
+                Some(retry_at_ms) => AuthorError::Paced { retry_at_ms, error },
+                None => AuthorError::Failed(error),
+            }
+        })
     }
 
     /// Webxdc S5: the mini app the channel message `create` starts, written on first use;
@@ -1090,6 +1122,17 @@ impl DesktopState {
         result
     }
 
+    /// The operation of an app room's current pin, if it has one.
+    pub(crate) fn webxdc_pin_operation(
+        &self,
+        room_id: hub_core::ids::RoomId,
+        channel_id: hub_core::ids::RoomChannelId,
+    ) -> Result<Option<hub_core::ids::RoomOperationId>, DesktopStateError> {
+        hub_app::run_store_work(|| self.app.scoped_rooms().channel_app_pin(room_id, channel_id))
+            .map(|pin| pin.map(|pin| pin.pin_operation_id))
+            .map_err(super::scoped_spaces::map_scoped_room_error)
+    }
+
     /// Webxdc S6: publish `change.bundle` as a file in the app room, then pin it by its
     /// hash; returns the pin's operation id. The file goes first, so a member who sees the
     /// pin finds its bundle.
@@ -1152,6 +1195,7 @@ impl DesktopState {
             icon_hash: change.icon_hash,
             reset_state: change.reset_state,
             carry: None,
+            replaces: None,
         };
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
@@ -1410,8 +1454,14 @@ impl DesktopState {
             .await?
             .instance
             .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
-        self.webxdc_send_channel_update(&record, payload, "", false)
-            .await
+        let authoring = Authoring::New {
+            payload,
+            summary: "",
+            checkpoint: false,
+        };
+        Ok(self
+            .webxdc_author_channel_update(&record, authoring)
+            .await?)
     }
 
     /// Webxdc S5: author one update of the channel app `create` starts, for the swarm probe.
@@ -1427,8 +1477,14 @@ impl DesktopState {
             .webxdc_channel_instance(room_id, channel_id, create)
             .await?
             .ok_or(DesktopStateError::Webxdc("webxdc_instance_missing"))?;
-        self.webxdc_send_channel_update(&record, payload, "", false)
-            .await
+        let authoring = Authoring::New {
+            payload,
+            summary: "",
+            checkpoint: false,
+        };
+        Ok(self
+            .webxdc_author_channel_update(&record, authoring)
+            .await?)
     }
 
     /// Webxdc S5: materialize what reached the channel of the open channel instance
@@ -1728,6 +1784,17 @@ pub(crate) fn storage_bytes(local: &BTreeMap<String, String>) -> usize {
         .fold(0_usize, usize::saturating_add)
 }
 
+/// The Space and channel ids of a setup kept for a Yapp about to be published there.
+pub(crate) fn parse_setup_channel(
+    room_id: &str,
+    channel_id: &str,
+) -> Result<(hub_core::ids::RoomId, hub_core::ids::RoomChannelId), DesktopStateError> {
+    Ok((
+        super::scoped_spaces::parse_scoped_room_id(room_id)?,
+        super::scoped_spaces::parse_scoped_channel_id(channel_id)?,
+    ))
+}
+
 /// Whether the row's hash is the one the UI trusted. `None` is the runtime probe only.
 fn expected_bundle_matches(expected: Option<[u8; 32]>, actual: [u8; 32]) -> bool {
     expected.is_none_or(|expected| expected == actual)
@@ -1788,6 +1855,54 @@ mod tests {
                 .unwrap()
                 .is_none(),
             "a save after the instance was deleted must not re-create its storage row"
+        );
+    }
+
+    /// A row of a storage version this build does not know opens the Yapp with fresh storage,
+    /// and is kept byte for byte beside it.
+    #[test]
+    fn a_row_of_another_version_is_set_aside_on_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let account = AccountId::from_bytes([7; 32]);
+        let device = hub_crypto::DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let key = WebxdcStorageKey::for_device(&device);
+        let instance = encode_instance_hex(&[0x11; 16]);
+        let save = |version: u8| {
+            let plaintext = serde_json::to_vec(&StoredStorage {
+                version,
+                local: BTreeMap::from([("board".to_owned(), "saved".to_owned())]),
+            })
+            .unwrap();
+            let sealed = key
+                .seal(account, &instance, &plaintext, &mut OsEntropy)
+                .unwrap();
+            state
+                .store_for_test()
+                .webxdc_storage()
+                .save(account, &instance, &sealed)
+                .unwrap();
+        };
+        save(STORAGE_VERSION);
+        assert_eq!(
+            state.webxdc_storage_load(account, &instance, &key).unwrap()["board"],
+            "saved"
+        );
+        save(STORAGE_VERSION + 1);
+        assert!(
+            state
+                .webxdc_storage_load(account, &instance, &key)
+                .unwrap()
+                .is_empty()
+        );
+        let storage = state.store_for_test();
+        let storage = storage.webxdc_storage();
+        assert_eq!(storage.load(account, &instance).unwrap(), None);
+        assert!(
+            storage
+                .set_aside(account, &instance, super::super::now_ms())
+                .is_ok_and(|moved| !moved),
+            "the row moved once"
         );
     }
 }

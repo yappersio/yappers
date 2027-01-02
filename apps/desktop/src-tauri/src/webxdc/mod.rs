@@ -303,29 +303,30 @@ pub(crate) fn view_visible(instance: &str, window: MainWindowState) -> bool {
             .is_some_and(|watch| watch.visible)
 }
 
-/// The open view's page asked for the updates after `after` (its app's first
-/// `setUpdateListener`): start delivering that tail, in pages, on the account's
-/// runtime. A second ask, or one from a view no longer open, does nothing.
+/// The open view's page set its listener `listener` and asked for the updates after `after`:
+/// deliver that tail, in pages, on the account's runtime. An ask from a view no longer open does
+/// nothing.
 pub(crate) fn replay_open_view(
     app: &AppHandle,
     state: &std::sync::Arc<crate::state::DesktopState>,
     account: hub_core::ids::AccountId,
     instance: &str,
     after: u64,
+    listener: u64,
 ) {
     let Ok(slot) = slot_for(Some(instance)) else {
         return;
     };
-    if !slot.runner.start_replay(account, instance, after) {
-        return;
-    }
     let Some(runtime) = crate::account_host::current_runtime(app) else {
         return;
     };
+    if !slot.runner.start_replay(account, instance, after, listener) {
+        return;
+    }
     let app = app.clone();
     let state = std::sync::Arc::clone(state);
     runtime.spawn("webxdc-replay", async move {
-        if let Err(error) = slot.runner.deliver_all_pending(&app, &state).await {
+        if let Err(error) = slot.runner.replay(&app, &state).await {
             tracing::warn!(%error, "the mini app tail could not be delivered");
         }
     });
@@ -667,8 +668,9 @@ pub(crate) struct WebxdcManifestRequest {
 }
 
 /// The self-description inside a Yapp's manifest, for the trust card. The
-/// bundle is read and hash-checked through the same path an open takes, so the
-/// card describes the bytes this device would actually run.
+/// bundle is read from this device and hash-checked as an open checks it, so the
+/// card describes the bytes this device would actually run. Nothing is written:
+/// the Yapp's state and storage are an open's to touch.
 #[tauri::command]
 pub(crate) async fn webxdc_manifest(
     state: Active,
@@ -679,14 +681,17 @@ pub(crate) async fn webxdc_manifest(
     let account = state
         .event_account_id()
         .ok_or_else(|| CommandError::from_code("webxdc_unavailable"))?;
-    if let Some(record) = state
+    let record = state
         .webxdc_instance(account, &request.instance)
         .map_err(|_| CommandError::from_code("webxdc_unavailable"))?
-        && state.chat_lock_blocks(crate::state::webxdc::webxdc_lock_target(&record))
-    {
+        .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
+    if state.chat_lock_blocks(crate::state::webxdc::webxdc_lock_target(&record)) {
         return Err(CommandError::from_code("chat_locked"));
     }
-    let prepared = Box::pin(state.webxdc_storage_open(&request.instance, Some(expected)))
+    if !record.runs_in_this_build() {
+        return Err(CommandError::from_code("webxdc_needs_newer_app"));
+    }
+    let bundle = Box::pin(state.webxdc_instance_bundle(&request.instance))
         .await
         .map_err(|error| match error {
             crate::state::webxdc::WebxdcHostError::BundleUnavailable => {
@@ -695,21 +700,15 @@ pub(crate) async fn webxdc_manifest(
             crate::state::webxdc::WebxdcHostError::BundleMismatch => {
                 CommandError::from_code("webxdc_bundle_mismatch")
             }
-            crate::state::webxdc::WebxdcHostError::BundleChanged => {
-                CommandError::from_code("webxdc_bundle_changed")
-            }
             crate::state::webxdc::WebxdcHostError::InstanceUnavailable => {
                 CommandError::from_code("webxdc_instance_missing")
             }
-            crate::state::webxdc::WebxdcHostError::WaitingForState => {
-                CommandError::from_code("webxdc_waiting_for_state")
-            }
-            crate::state::webxdc::WebxdcHostError::NeedsNewerApp => {
-                CommandError::from_code("webxdc_needs_newer_app")
-            }
             _ => CommandError::from_code("webxdc_storage_unavailable"),
         })?;
-    archive::XdcArchive::summary(&prepared.bundle)
+    if hub_core::webxdc::app_bundle_hash(&bundle) != expected {
+        return Err(CommandError::from_code("webxdc_bundle_changed"));
+    }
+    archive::XdcArchive::summary(&bundle)
         .map(|summary| summary.metadata)
         .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))
 }
@@ -920,6 +919,18 @@ pub(crate) async fn webxdc_send_channel_instance(
         .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
     let setup = checked_setup(&summary, request.setup.as_ref())?;
     let manifest_name = clip_manifest_name(summary.manifest_name.unwrap_or_default());
+    let (room_id, channel_id) = setup_channel(&request.room_id, &request.channel_id)?;
+    let owed = state
+        .webxdc_owe_setup(
+            hub_store::WebxdcSetupPlace::Channel {
+                room_id,
+                channel_id,
+            },
+            summary.bundle_hash,
+            setup,
+        )
+        .await
+        .map_err(CommandError::from)?;
     let sent = state
         .scoped_send_app(
             &request.room_id,
@@ -929,16 +940,11 @@ pub(crate) async fn webxdc_send_channel_instance(
             Some((manifest_name, summary.icon_hash, summary.bundle_hash)),
         )
         .await
-        .map_err(CommandError::from)?;
-    let record = state
+        .map_err(|error| unpublished(&state, &owed, error))?;
+    let instance = state
         .webxdc_channel_instance(&request.room_id, &request.channel_id, &sent.operation_id)
-        .await
-        .map_err(CommandError::from)?
-        .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
-    mark_hosted(&state, &record.instance_hex());
-    if let Some(payload) = setup {
-        send_setup(&state, record.instance_hex(), payload).await?;
-    }
+        .await;
+    published(&state, &owed, instance).await;
     Ok(sent)
 }
 
@@ -979,24 +985,39 @@ fn checked_setup(
         .map_err(|error| CommandError::from_code(error.code()))
 }
 
-/// ADR 0069: this device sent `instance`, so it alone hosts it. The Yapp is already sent, so a
-/// failed mark is logged, not returned: the Yapp then has no host page until it is sent again.
-fn mark_hosted(state: &Active, instance: &str) {
-    if let Err(error) = state.webxdc_mark_hosted(instance) {
-        tracing::warn!(%error, "the sent Yapp could not be marked as hosted here");
-    }
+/// The Space and channel a setup is kept for, as the UI names them.
+fn setup_channel(
+    room_id: &str,
+    channel_id: &str,
+) -> Result<(hub_core::ids::RoomId, hub_core::ids::RoomChannelId), CommandError> {
+    crate::state::webxdc::parse_setup_channel(room_id, channel_id).map_err(CommandError::from)
 }
 
-/// The sender's setup values as its first signed update of `instance`: an ordinary update.
-async fn send_setup(state: &Active, instance: String, payload: String) -> Result<(), CommandError> {
-    let key = state
-        .webxdc_device_key()
-        .await
-        .map_err(|_| CommandError::from_code("webxdc_unavailable"))?;
+/// A publication failed before it committed: nothing is owed for it, and the command fails.
+fn unpublished(
+    state: &Active,
+    owed: &hub_store::WebxdcOwedSetup,
+    error: crate::state::DesktopStateError,
+) -> CommandError {
+    state.webxdc_forget_setup(owed);
+    CommandError::from(error)
+}
+
+/// The Yapp is published, so the command succeeds whatever follows: this device's hosting mark
+/// (ADR 0069) and the setup values, the sender's first signed update, are settled now when
+/// `instance` is here, else by the account's worker, also after a restart.
+async fn published(
+    state: &Active,
+    owed: &hub_store::WebxdcOwedSetup,
+    instance: Result<Option<hub_store::WebxdcInstance>, crate::state::DesktopStateError>,
+) {
+    let record = instance.unwrap_or_else(|error| {
+        tracing::warn!(?error, "a published Yapp's instance could not be read yet");
+        None
+    });
     state
-        .webxdc_send_update(instance, &key, payload, String::new(), false)
-        .await
-        .map_err(CommandError::from)
+        .webxdc_setup_published(owed, record.as_ref().map(|record| &record.instance))
+        .await;
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -1139,6 +1160,21 @@ pub(crate) async fn webxdc_set_channel_app(
     } else {
         name
     };
+    let (room_id, channel_id) = setup_channel(&request.room_id, &request.channel_id)?;
+    let owed = state
+        .webxdc_owe_setup(
+            hub_store::WebxdcSetupPlace::AppRoom {
+                room_id,
+                channel_id,
+                previous_pin: state
+                    .webxdc_pin_operation(room_id, channel_id)
+                    .map_err(CommandError::from)?,
+            },
+            summary.bundle_hash,
+            setup,
+        )
+        .await
+        .map_err(CommandError::from)?;
     let pin = state
         .webxdc_set_channel_app(crate::state::webxdc::ChannelAppChange {
             room_id: &request.room_id,
@@ -1150,17 +1186,12 @@ pub(crate) async fn webxdc_set_channel_app(
             reset_state: request.reset_state,
         })
         .await
-        .map_err(CommandError::from)?;
+        .map_err(|error| unpublished(&state, &owed, error))?;
     let instance = state
         .webxdc_app_room(&request.room_id, &request.channel_id)
         .await
-        .map_err(CommandError::from)?
-        .instance
-        .ok_or_else(|| CommandError::from_code("webxdc_instance_missing"))?;
-    mark_hosted(&state, &instance.instance_hex());
-    if let Some(payload) = setup {
-        send_setup(&state, instance.instance_hex(), payload).await?;
-    }
+        .map(|room| room.instance);
+    published(&state, &owed, instance).await;
     Ok(pin)
 }
 
@@ -1198,6 +1229,17 @@ pub(crate) async fn webxdc_send_instance(
         .map_err(|_| CommandError::from_code("webxdc_invalid_bundle"))?;
     let setup = checked_setup(&summary, request.setup.as_ref())?;
     let manifest_name = clip_manifest_name(summary.manifest_name.unwrap_or_default());
+    let owed = state
+        .webxdc_owe_setup(
+            hub_store::WebxdcSetupPlace::Dm {
+                peer: crate::state::parse_account_id(&request.peer_account_id)
+                    .map_err(CommandError::from)?,
+            },
+            summary.bundle_hash,
+            setup,
+        )
+        .await
+        .map_err(CommandError::from)?;
     let (instance, delivery) = state
         .dm_send_app(
             request.peer_account_id,
@@ -1208,11 +1250,13 @@ pub(crate) async fn webxdc_send_instance(
             summary.bundle_hash,
         )
         .await
-        .map_err(CommandError::from)?;
-    mark_hosted(&state, &instance);
-    if let Some(payload) = setup {
-        send_setup(&state, instance.clone(), payload).await?;
-    }
+        .map_err(|error| unpublished(&state, &owed, error))?;
+    state
+        .webxdc_setup_published(
+            &owed,
+            hub_app::webxdc::decode_instance_hex(&instance).as_ref(),
+        )
+        .await;
     Ok(WebxdcSendInstanceResponse {
         instance,
         delivery_id: delivery.delivery_id().to_owned(),
@@ -1592,14 +1636,30 @@ pub(crate) struct OpenInput {
     pub(crate) probe: Option<String>,
 }
 
-async fn open_impl(app: &AppHandle, input: OpenInput) -> Result<WebxdcStatus, CommandError> {
+async fn open_impl(app: &AppHandle, mut input: OpenInput) -> Result<WebxdcStatus, CommandError> {
     let availability = runner::availability();
     if !availability.available {
         return Err(availability.open_error());
     }
     let slot = reserve_slot(&input.instance)?;
     let account = input.batch.account;
-    let result = Box::pin(slot.runner.open(app, input)).await;
+    // Read with the slot taken: the view before wrote its last map, and a delete from here on
+    // closes this view first.
+    let local = crate::account_host::current(app)
+        .ok_or_else(|| CommandError::from_code("webxdc_open_failed"))
+        .and_then(|state| {
+            hub_app::run_store_work(|| {
+                state.webxdc_storage_load(account, &input.instance, &input.batch.key)
+            })
+            .map_err(|_| CommandError::from_code("webxdc_storage_unavailable"))
+        });
+    let result = match local {
+        Ok(local) => {
+            input.batch.local = local;
+            Box::pin(slot.runner.open(app, input)).await
+        }
+        Err(error) => Err(error),
+    };
     if result.is_ok()
         && crate::account_host::current(app).and_then(|state| state.event_account_id())
             != Some(account)
@@ -1661,6 +1721,20 @@ struct UnresponsiveEvent {
 }
 
 const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+/// How often an open Yapp is noted as opened again.
+const NOTE_OPEN_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+fn note_still_open(app: &AppHandle, instance: &str) {
+    let Some(state) = crate::account_host::current(app) else {
+        return;
+    };
+    if let Some(record) = state
+        .event_account_id()
+        .and_then(|account| state.webxdc_instance(account, instance).ok().flatten())
+    {
+        state.webxdc_mark_opened(&record);
+    }
+}
 
 /// Watch the view just opened for `instance` until it closes. The Yapp runs in its own engine
 /// process on desktop; this watchdog runs on the account's runtime, never on the UI thread or in
@@ -1672,11 +1746,18 @@ fn watch_open_view(app: &AppHandle, instance: String, slot: Arc<StatusSlot>) {
     let app = app.clone();
     runtime.spawn("webxdc-watchdog", async move {
         let mut storage_told = hub_store::WebxdcShareState::Open;
+        let mut noted = tokio::time::Instant::now();
         loop {
             tokio::time::sleep(WATCH_EVERY).await;
             let Some(watch) = slot.runner.watch(&instance) else {
                 return;
             };
+            // A Yapp left open for weeks is in use: the stale cleanup counts from its last
+            // opened time and would hand the open page its updates under new serials.
+            if noted.elapsed() >= NOTE_OPEN_EVERY {
+                noted = tokio::time::Instant::now();
+                note_still_open(&app, &instance);
+            }
             storage_told = tell_storage_state(&app, &instance, storage_told).await;
             if !runner::unresponsive(&watch, std::time::Instant::now()) {
                 continue;
@@ -1767,14 +1848,27 @@ pub(crate) struct WebxdcImportFile {
     data: String,
 }
 
-/// The main window's answer to a phone `importFiles` request: the picked files, or none when
-/// the person cancelled. Only the one open request of the open instance is answered, once.
+/// Why the main window hands over no files for a pick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum WebxdcImportRefusal {
+    /// Past the bounds the request named.
+    TooLarge,
+    /// A picked file could not be read.
+    Failed,
+}
+
+/// The main window's answer to a phone `importFiles` request: the picked files, none when
+/// the person cancelled, or a refusal the Yapp's promise rejects with. Only the one open request
+/// of the open instance is answered, once.
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct WebxdcImportAnswerRequest {
     instance: String,
     id: String,
     files: Vec<WebxdcImportFile>,
+    #[serde(default)]
+    refusal: Option<WebxdcImportRefusal>,
 }
 
 #[tauri::command]
@@ -1783,10 +1877,14 @@ pub(crate) async fn webxdc_import_answer(
     request: WebxdcImportAnswerRequest,
 ) -> Result<(), CommandError> {
     validate_instance(&request.instance)?;
-    let _delivery = slot_for(Some(&request.instance))?
+    let delivery = slot_for(Some(&request.instance))?
         .runner
         .import_delivery(&request.instance, &request.id)
         .ok_or_else(|| CommandError::from_code("webxdc_not_open"))?;
+    let refused = request.refusal.map(|refusal| match refusal {
+        WebxdcImportRefusal::TooLarge => "webxdc_import_too_large",
+        WebxdcImportRefusal::Failed => "webxdc_import_failed",
+    });
     let decoded = request
         .files
         .into_iter()
@@ -1796,22 +1894,20 @@ pub(crate) async fn webxdc_import_answer(
                 .map(|bytes| (file.name, bytes))
         })
         .collect::<Result<Vec<_>, _>>();
-    let checked = match decoded {
-        Ok(files) => bridge::checked_import(files),
-        Err(_) => Err("webxdc_import_invalid"),
+    let picked = match (refused, decoded) {
+        (Some(code), _) => Err(code),
+        (None, Ok(files)) => bridge::checked_import(files),
+        (None, Err(_)) => Err("webxdc_import_invalid"),
     };
-    let answer = match &checked {
-        Ok(files) => Ok(files.as_slice()),
-        Err(code) => Err(*code),
-    };
-    let script = bridge::import_answer_script(&request.id, answer);
-    tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        runner::evaluate_in_view(&app, request.instance, script),
+    bridge::deliver_import(
+        &app,
+        &request.instance,
+        &request.id,
+        picked,
+        &delivery.bridge,
     )
-    .await
-    .map_err(|_| CommandError::from_code("webxdc_import_failed"))?
-    .map_err(|_| CommandError::from_code("webxdc_not_open"))
+    .await;
+    Ok(())
 }
 
 #[cfg(feature = "runtime-e2e")]
@@ -2189,10 +2285,11 @@ pub(crate) async fn hide_for_lock(app: &AppHandle) {
     }
 }
 
-/// Webxdc S5: while a group or Space text channel's app is open, every change of that
-/// channel's content (a member's update admitted by sync, gossip or backfill) re-syncs the
+/// Webxdc S5: while a group or Space text channel's app or an app room is open, every change of
+/// that channel's content (a member's update admitted by sync, gossip or backfill) re-syncs the
 /// app, and the store's notice then reaches the forwarder below. Event-driven: nothing runs
-/// while no view is open, and a change elsewhere costs one comparison.
+/// while no view is open, and a change elsewhere costs one comparison. After missed events the
+/// open ones are each looked at once.
 fn spawn_channel_resync(
     runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
     state: std::sync::Arc<crate::state::DesktopState>,
@@ -2200,45 +2297,84 @@ fn spawn_channel_resync(
     let mut invalidations = state.subscribe_state_invalidations();
     runtime.spawn("webxdc-channel-resync", async move {
         loop {
-            let invalidation = match invalidations.recv().await {
-                Ok(invalidation) => invalidation,
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            let changed = match invalidations.recv().await {
+                Ok(invalidation) => Changed::Scopes(invalidation),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Changed::Unknown,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            };
+            let account = match &changed {
+                Changed::Scopes(invalidation) => Some(invalidation.account_id),
+                Changed::Unknown => state.event_account_id(),
+            };
+            let Some(account) = account else {
+                continue;
             };
             let sessions = slots().clone();
             for (instance, _) in sessions {
-                let Some(record) = state
-                    .webxdc_instance(invalidation.account_id, &instance)
-                    .ok()
-                    .flatten()
-                else {
+                let Some(record) = state.webxdc_instance(account, &instance).ok().flatten() else {
                     continue;
                 };
-                let hub_store::WebxdcPlace::Channel {
-                    room_id,
-                    channel_id,
-                    ..
-                } = record.place
-                else {
-                    continue;
-                };
-                let moved = invalidation.scopes.as_ref().iter().any(|scope| {
-                    *scope
-                        == hub_app::StateInvalidationScope::SpaceChannel {
-                            room_id,
-                            channel_id,
-                        }
-                });
-                if moved
-                    && let Err(error) = state
-                        .webxdc_channel_sync(invalidation.account_id, &instance)
-                        .await
+                if changed.moves(&record)
+                    && let Err(error) = state.webxdc_channel_sync(account, &instance).await
                 {
                     tracing::debug!(%error, "mini app channel re-sync failed");
                 }
             }
         }
     });
+}
+
+/// What one event of the account's state says about the open apps.
+enum Changed {
+    Scopes(hub_app::StateInvalidation),
+    /// Events were missed: any channel may have moved.
+    Unknown,
+}
+
+impl Changed {
+    /// Whether updates may wait for `record`, a text channel's app or an app room. A DM's
+    /// updates are stored as they arrive.
+    fn moves(&self, record: &hub_store::WebxdcInstance) -> bool {
+        let (hub_store::WebxdcPlace::Channel {
+            room_id,
+            channel_id,
+            ..
+        }
+        | hub_store::WebxdcPlace::AppRoom {
+            room_id,
+            channel_id,
+            ..
+        }) = record.place
+        else {
+            return false;
+        };
+        match self {
+            Self::Scopes(invalidation) => invalidation.scopes.as_ref().iter().any(|scope| {
+                *scope
+                    == hub_app::StateInvalidationScope::SpaceChannel {
+                        room_id,
+                        channel_id,
+                    }
+            }),
+            Self::Unknown => true,
+        }
+    }
+}
+
+/// Runs the account's Yapp sends (`state/yapp_outgoing.rs`); the pane hears of an update given up.
+pub(crate) fn spawn_outgoing(
+    app: AppHandle,
+    runtime: &std::sync::Arc<crate::account_host::AccountRuntime>,
+) {
+    let state = std::sync::Arc::clone(runtime.state());
+    let told = std::sync::Arc::clone(&state);
+    runtime.spawn(
+        "webxdc-outgoing",
+        state.run_yapp_outgoing(move |instance, code| {
+            let instance = hub_app::webxdc::encode_instance_hex(instance);
+            bridge::emit_send_refused(&app, &told, instance, code);
+        }),
+    );
 }
 
 /// Note 33, S3: follow accepted mini app updates and deliver them to the open
@@ -2574,6 +2710,96 @@ next: milk"
             !path.with_extension("json.tmp").exists(),
             "the atomic write must not leave its temporary file"
         );
+    }
+
+    /// An app room's updates wait in its lane queue as a text channel's do: a change of its
+    /// channel syncs it, a change elsewhere does not, and after missed events both are looked at.
+    #[test]
+    fn open_channel_apps_and_app_rooms_follow_their_channel() {
+        use hub_core::ids::{
+            AccountId, CiphertextBlobHash, ContentId, DeliveryId, RoomChannelId, RoomId,
+            RoomOperationId,
+        };
+        let account = AccountId::from_bytes([1; 32]);
+        let room_id = RoomId::from_bytes([2; 32]);
+        let channel = |n: u8| RoomChannelId::from_bytes([n; 32]);
+        let operation = |n: u8| RoomOperationId::from_bytes([n; 32]);
+        let record = |place| hub_store::WebxdcInstance {
+            account,
+            instance: [3; 16],
+            created_by: account,
+            place,
+            salt: [4; 32],
+            manifest_name: "App".to_owned(),
+            icon_hash: None,
+            bundle_hash: [5; 32],
+            bundle: hub_store::WebxdcBundleRef {
+                content_id: ContentId::from_bytes([6; 32]),
+                ciphertext_blob_hash: CiphertextBlobHash::from_bytes([7; 32]),
+                ciphertext_bytes: 2,
+                plaintext_bytes: 1,
+                file_name: "app.xdc".to_owned(),
+                media_type: "application/x-webxdc".to_owned(),
+            },
+            next_sequence: 1,
+            next_serial: 1,
+            dropped_updates: 0,
+            last_seen_serial: 0,
+            created_at_ms: 1,
+            mode: Default::default(),
+        };
+        let text = record(hub_store::WebxdcPlace::Channel {
+            room_id,
+            channel_id: channel(8),
+            create_operation_id: operation(1),
+            bundle_origin: operation(2),
+        });
+        let app_room = record(hub_store::WebxdcPlace::AppRoom {
+            room_id,
+            channel_id: channel(9),
+            state_epoch: 1,
+            lane_id: operation(3),
+            pin_operation_id: operation(4),
+            bundle_hash: [5; 32],
+            bundle_create: operation(5),
+            bundle_origin: operation(6),
+        });
+        let dm = record(hub_store::WebxdcPlace::Dm {
+            peer: AccountId::from_bytes([8; 32]),
+            message_delivery_id: DeliveryId::from_bytes([9; 16]),
+        });
+        let moved = |n: u8| {
+            Changed::Scopes(hub_app::StateInvalidation {
+                sequence: 1,
+                account_id: account,
+                scopes: hub_app::BoundedInvalidationScopes::try_from_scopes([
+                    hub_app::StateInvalidationScope::SpaceChannel {
+                        room_id,
+                        channel_id: channel(n),
+                    },
+                ])
+                .unwrap(),
+            })
+        };
+        assert!(moved(8).moves(&text) && !moved(8).moves(&app_room));
+        assert!(moved(9).moves(&app_room) && !moved(9).moves(&text));
+        for (record, looked_at) in [(&text, true), (&app_room, true), (&dm, false)] {
+            assert!(!moved(40).moves(record));
+            assert_eq!(Changed::Unknown.moves(record), looked_at);
+        }
+    }
+
+    /// The trust card and app info read the bundle alone: neither the open's state nor its
+    /// storage map is touched.
+    #[test]
+    fn the_manifest_command_opens_no_storage() {
+        let source = include_str!("mod.rs").replace("\r\n", "\n");
+        let body = source.split_once("fn webxdc_manifest(").unwrap().1;
+        let body = body.split_once("\n}\n").unwrap().0;
+        assert!(body.contains("webxdc_instance_bundle"));
+        for opening in ["webxdc_storage_open", "webxdc_storage_load"] {
+            assert!(!body.contains(opening), "{opening}");
+        }
     }
 
     /// DI-12: every page command that takes a Yapp instance asks the chat lock, and the destructive

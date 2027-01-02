@@ -520,14 +520,22 @@ export function WebxdcRunnerPane({ runner, accountId, senderName, minimized = fa
     const total = files.reduce((sum, file) => sum + file.size, 0);
     const fits = files.length <= request.maxFiles && total <= request.maxTotalBytes
       && files.every((file) => file.size <= request.maxFileBytes);
-    if (!fits) toast.show({ tone: "warning", title: text.importTooLarge });
-    const picked = fits
-      ? await Promise.all(files.map(async (file) => ({
-        name: file.name,
-        data: encodeBase64(new Uint8Array(await file.arrayBuffer())),
-      })))
-      : [];
-    await webxdcImportAnswer(request.instance, request.id, picked).catch(() => undefined);
+    if (!fits) {
+      toast.show({ tone: "warning", title: text.importTooLarge });
+      await webxdcImportAnswer(request.instance, request.id, "tooLarge").catch(() => undefined);
+      return;
+    }
+    const picked: { name: string; data: string }[] = [];
+    try {
+      // One file at a time: only one is held twice, as its bytes and as its text.
+      for (const file of files) {
+        picked.push({ name: file.name, data: encodeBase64(new Uint8Array(await file.arrayBuffer())) });
+      }
+      await webxdcImportAnswer(request.instance, request.id, picked);
+    } catch {
+      // The Yapp's promise rejects instead of waiting; a request already answered ignores this.
+      await webxdcImportAnswer(request.instance, request.id, "failed").catch(() => undefined);
+    }
   }, [text.importTooLarge]);
 
   // Leaving the pane (another app replaces it, or the account swaps) closes the view it opened.

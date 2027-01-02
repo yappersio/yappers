@@ -1673,6 +1673,7 @@ fn start_account_services(app: &AppHandle, runtime: &std::sync::Arc<account_host
     spawn_backup_production(runtime);
     spawn_device_cleanup_resume(runtime);
     spawn_owed_poll_definitions(runtime);
+    webxdc::spawn_outgoing(app.clone(), runtime);
     if let Ok(status) = state.app_lock_status() {
         mirror_privacy_cover(status.password_set());
     }

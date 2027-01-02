@@ -1724,6 +1724,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         // Webxdc S6: an app room's bundle that does not match its pin never runs.
         E::AppBundleMismatch => ScopedErrorKind::InvalidInput,
         E::AppBundleTooLarge => ScopedErrorKind::WebxdcBundleTooLarge,
+        E::AppPinChanged => ScopedErrorKind::WebxdcPinRefused,
         E::Rejected(
             hub_app::ScopedRejectReason::AppModeChangeDenied
             | hub_app::ScopedRejectReason::AppEpochMovesBack,

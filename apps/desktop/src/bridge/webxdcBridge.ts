@@ -764,13 +764,22 @@ export function listenWebxdcImportRequest(onRequest: (request: WebxdcImportReque
   });
 }
 
-/** Answers a phone import request with the picked files (none when the person cancelled). */
+/** Why a pick never reaches the Yapp: past the request's bounds, or a file that cannot be read. */
+export type WebxdcImportRefusal = "tooLarge" | "failed";
+
+/**
+ * Answers a phone import request with the picked files (none when the person cancelled), or with
+ * the refusal the Yapp's promise rejects with. Settles once the Yapp has the files.
+ */
 export async function webxdcImportAnswer(
   instance: string,
   id: string,
-  files: readonly { name: string; data: string }[],
+  picked: readonly { name: string; data: string }[] | WebxdcImportRefusal,
 ): Promise<void> {
-  await invoke<unknown>("webxdc_import_answer", { request: { instance, id, files } });
+  const request = typeof picked === "string"
+    ? { instance, id, files: [], refusal: picked }
+    : { instance, id, files: picked };
+  await invoke<unknown>("webxdc_import_answer", { request });
 }
 
 /** Standard webxdc `sendToChat`: the host staged a draft for one conversation. */
