@@ -7866,13 +7866,90 @@ async fn a_fork_pushed_below_a_floor_waits_and_the_segment_follows_the_pages() {
 /// finishes with the floor left, so the chain pull goes downward from the
 /// floor. Another peer holding only the honest branch serves it: the
 /// segment switches to that branch at the fork's position, and the chain
-/// ends whole -- the session never ended.
-
+/// ends whole -- the session never ended. Here the fork lies pages above the
+/// chain's start.
 #[tokio::test(start_paused = true)]
 async fn a_segment_on_a_fork_switches_to_another_peers_branch_and_ends_whole() {
-    let owner = TestAccount::create("lower-fork-owner").await;
-    let member = TestAccount::create("lower-fork-member").await;
-    let third = TestAccount::create("lower-fork-third").await;
+    fork_below_a_floor("far-first", false, true).await;
+}
+
+/// The same with the fork so near the chain's start that everything up to it
+/// fits the page that serves the newest segments: the responder joins no two
+/// segments the fork keeps apart.
+#[tokio::test(start_paused = true)]
+async fn a_segment_on_a_fork_near_the_chains_start_switches_to_another_peers_branch() {
+    fork_below_a_floor("near-first", true, true).await;
+}
+
+/// The other id order: a fork ordered after the honest operation is never on
+/// the walk, and the peer holding both serves the chain whole by itself.
+#[tokio::test(start_paused = true)]
+async fn a_fork_ordered_after_the_honest_branch_leaves_the_chain_whole_from_its_holder() {
+    fork_below_a_floor("far-last", false, false).await;
+}
+
+/// That order, with the fork near the chain's start.
+#[tokio::test(start_paused = true)]
+async fn a_fork_near_the_start_ordered_after_the_honest_branch_leaves_the_chain_whole() {
+    fork_below_a_floor("near-last", true, false).await;
+}
+
+/// A second operation at the position of one of `candidates`, which there
+/// are several of, by `owner`'s device, ordered before the honest one by id
+/// when `fork_first`, else after it: the honest one and the fork. Taking the
+/// candidate with the most ids on the wanted side leaves the order to no
+/// chance.
+fn ordered_fork<'a>(
+    owner: &TestAccount,
+    candidates: impl Iterator<Item = &'a SignedRoomScopedOperation>,
+    fork_first: bool,
+) -> (&'a SignedRoomScopedOperation, SignedRoomScopedOperation) {
+    let mut candidates: Vec<_> = candidates.collect();
+    assert!(candidates.len() >= 5, "several positions to fork");
+    candidates.sort_by_key(|operation| operation.unsigned.operation_id);
+    let honest = if fork_first {
+        candidates[candidates.len() - 1]
+    } else {
+        candidates[0]
+    };
+    let fork = (1..=512)
+        .map(|later| resigned(owner, honest, later))
+        .find(|fork| (fork.unsigned.operation_id < honest.unsigned.operation_id) == fork_first)
+        .expect("a fork on the wanted side of the honest operation");
+    (honest, fork)
+}
+
+/// `owner` comes to hold `fork` beside `honest`, whose object it names too.
+fn hold_fork(
+    owner: &TestAccount,
+    room_id: RoomId,
+    honest: &SignedRoomScopedOperation,
+    fork: &SignedRoomScopedOperation,
+) {
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            vec![fork.clone()],
+            object_of(owner, honest).into_iter().collect(),
+        )
+        .unwrap();
+    assert!(
+        report.admitted.contains(&fork.unsigned.operation_id),
+        "{report:?}"
+    );
+}
+
+/// The owner holds a fork of one message of the long gap below the member's
+/// floor, `near` the chain's start or pages above it, ordered before the
+/// honest message by id when `fork_first`; a third device holds the honest
+/// branch alone. The member mirrors the Space and ends with the whole chain.
+async fn fork_below_a_floor(label: &str, near: bool, fork_first: bool) {
+    const PAGE: usize = hub_core::limits::ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS;
+    let owner = TestAccount::create(&format!("lower-fork-{label}-owner")).await;
+    let member = TestAccount::create(&format!("lower-fork-{label}-member")).await;
+    let third = TestAccount::create(&format!("lower-fork-{label}-third")).await;
     let (room_id, channel_id, chain, lane) =
         seven_day_holder_above_a_long_gap(&owner, &member, &[&third]).await;
     import_scope(
@@ -7881,33 +7958,32 @@ async fn a_segment_on_a_fork_switches_to_another_peers_branch_and_ends_whole() {
         room_id,
         lane_scope(&owner, room_id, channel_id, owner.account_id()),
     );
-    // Pick the highest-id position below the floor. A fixed position made
-    // this a random-hash lottery: when that position's id was low, none of
-    // the 512 resignings could order below it.
     let floor = lane_floor(&member, &chain).expect("held from day two's anchor");
-    let honest = chain
+    let positions = if near { 3..=14 } else { 40..=90 };
+    let (honest, fork) = ordered_fork(
+        &owner,
+        chain.iter().filter(|operation| {
+            let body = &operation.unsigned.id_body;
+            positions.contains(&body.author_seq)
+                && body.operation_kind == RoomOperationKind::MESSAGE
+        }),
+        fork_first,
+    );
+    let fork_seq = honest.unsigned.id_body.author_seq;
+    assert!(fork_seq + 1 < floor.seq, "the fork lies below the floor");
+    // What the newest page carries from the floor up, and the chain up to
+    // the fork.
+    let above = chain
         .iter()
-        .filter(|operation| {
-            let seq = operation.unsigned.id_body.author_seq;
-            seq > 1 && seq < floor.seq
-        })
-        .max_by_key(|operation| operation.unsigned.operation_id)
-        .expect("a position below the floor");
-    let fork = (1..=512)
-        .map(|later| resigned(&owner, honest, later))
-        .find(|fork| fork.unsigned.operation_id < honest.unsigned.operation_id)
-        .expect("a fork ordered before the honest operation");
+        .filter(|operation| operation.unsigned.id_body.author_seq >= floor.seq)
+        .count();
+    assert_eq!(
+        above + usize::try_from(fork_seq).unwrap() <= PAGE,
+        near,
+        "whether both fit one page is what the position decides"
+    );
     let fork_id = fork.unsigned.operation_id;
-    let report = owner
-        .app
-        .scoped_rooms()
-        .import_operations(
-            room_id,
-            vec![fork],
-            object_of(&owner, honest).into_iter().collect(),
-        )
-        .unwrap();
-    assert!(report.admitted.contains(&fork_id), "{report:?}");
+    hold_fork(&owner, room_id, honest, &fork);
     mirror_space(
         &owner,
         &member,
@@ -7922,6 +7998,12 @@ async fn a_segment_on_a_fork_switches_to_another_peers_branch_and_ends_whole() {
     reader
         .select(&member.app, room_id, channel_id, &queue)
         .unwrap();
+    if !fork_first {
+        land_every_page(&owner, &member, room_id, &mut reader, &queue, &mut requests).await;
+        holds_whole_chain(&member, &chain);
+        assert!(!holds(&member, lane, fork_id), "the fork is on no walk");
+        return;
+    }
     while lower_segment(&member, &chain).is_none_or(|lower| lower.top != fork_id) {
         let (_, page) = next_page(&owner, &member, room_id, &mut reader, &queue, &mut requests)
             .await
@@ -7935,6 +8017,78 @@ async fn a_segment_on_a_fork_switches_to_another_peers_branch_and_ends_whole() {
     land_every_page(&third, &member, room_id, &mut reader, &queue, &mut requests).await;
     holds_whole_chain(&member, &chain);
     assert!(holds(&member, lane, fork_id), "the fork stays as evidence");
+}
+
+/// A fork right below an anchor ends its segment at the very position the
+/// anchor follows, yet not on the anchor's link: the responder serves the two
+/// segments apart, and a new member's pass lands every page, holding all
+/// that was written above the fork.
+#[tokio::test(start_paused = true)]
+async fn a_fork_right_below_an_anchor_ends_no_newcomers_session() {
+    fork_below_an_anchor("first", true).await;
+}
+
+/// The other id order: the honest operation links to the anchor, and the
+/// pass holds the chain whole.
+#[tokio::test(start_paused = true)]
+async fn a_fork_below_an_anchor_ordered_after_the_honest_one_leaves_the_chain_whole() {
+    fork_below_an_anchor("last", false).await;
+}
+
+async fn fork_below_an_anchor(label: &str, fork_first: bool) {
+    const DAYS: [(u64, &str); 8] = [
+        (1, "day one"),
+        (2, "day two"),
+        (3, "day three"),
+        (4, "day four"),
+        (5, "day five"),
+        (6, "day six"),
+        (7, "day seven"),
+        (8, "day eight"),
+    ];
+    let owner = TestAccount::create(&format!("anchor-fork-{label}-owner")).await;
+    let member = TestAccount::create(&format!("anchor-fork-{label}-member")).await;
+    let (room_id, channel_id) = space_written_over_days_after(&owner, &[&member], &[], &DAYS);
+    let (lane, chain) = owner_chain(&owner, room_id, channel_id);
+    let lane = derive_room_scope_id(&lane).unwrap();
+    assert!(
+        chain.len() <= hub_core::limits::ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
+        "every segment fits one page"
+    );
+    let (honest, fork) = ordered_fork(
+        &owner,
+        chain.windows(2).filter_map(|pair| {
+            (pair[0].unsigned.id_body.operation_kind == RoomOperationKind::MESSAGE
+                && index::carries_anchor(&pair[1]))
+            .then_some(&pair[0])
+        }),
+        fork_first,
+    );
+    hold_fork(&owner, room_id, honest, &fork);
+    windowed_newcomer(&owner, &member, room_id, channel_id, 10 * DAY_MS);
+    let mut reader = sync::HistoryReadProbe::new(&member.app, room_id, owner.account_id());
+    let (queue, mut requests) = sync::WriterQueue::new_for_test();
+    reader
+        .select(&member.app, room_id, channel_id, &queue)
+        .unwrap();
+    let pages = land_every_page(&owner, &member, room_id, &mut reader, &queue, &mut requests).await;
+    assert!(pages > 0);
+    if !fork_first {
+        holds_whole_chain(&member, &chain);
+        assert!(!holds(&member, lane, fork.unsigned.operation_id));
+        return;
+    }
+    let fork_seq = honest.unsigned.id_body.author_seq;
+    for operation in &chain {
+        let body = &operation.unsigned.id_body;
+        if body.author_seq > fork_seq {
+            assert!(
+                holds(&member, lane, operation.unsigned.operation_id),
+                "position {} above the fork is held",
+                body.author_seq
+            );
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

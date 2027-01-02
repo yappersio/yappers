@@ -11186,7 +11186,9 @@ struct HistoryRun {
 
 /// Serves order 1 (P-RANGED-HISTORY, 2026-11-16): every chain segment whose
 /// recorded anchor was created strictly after `since`, newest first. Segments
-/// of one chain that are adjacent merge into one run; a segment that does
+/// of one chain that link merge into one run; one that does not reach the
+/// run above it -- it ends on a fork's other branch -- starts the next page,
+/// so a run never leaves its chain's link. A segment that does
 /// not fit ends the page before it unless the page is empty, which then
 /// serves as much as fits and carries `within`. `next` is the lowest anchor
 /// whose segment the page started, or `None` once none above `since` is
@@ -11305,13 +11307,15 @@ fn serve_history_walk(
             }
             break;
         }
-        let adjacent = end != u64::MAX
-            && run_of_chain.get(&anchor.chain).is_some_and(|index| {
-                runs[*index]
-                    .operations
-                    .first()
-                    .is_some_and(|operation| operation.unsigned.id_body.author_seq == end)
-            });
+        let top = segment
+            .last()
+            .map(|operation| operation.unsigned.operation_id);
+        let adjacent = run_of_chain.get(&anchor.chain).is_some_and(|index| {
+            runs[*index]
+                .operations
+                .first()
+                .is_some_and(|operation| operation.unsigned.id_body.previous_operation_id == top)
+        });
         match run_of_chain.get(&anchor.chain).copied() {
             Some(index) if adjacent => {
                 let added = segment.len();
