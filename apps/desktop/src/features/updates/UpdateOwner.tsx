@@ -7,6 +7,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubProgress } from "../../shared/ui/primitive/HubProgress";
 import { isAndroidRuntime } from "../../shared/platform/mobileRuntime";
 import { formatBytes } from "../../i18n/format";
+import { ReleaseNotes } from "./ReleaseNotes";
 import { cancelUpdate, checkForUpdates, dismissUpdate, downloadUpdate, openAndroidInstaller, restartUpdate, updatesSupported, updateStore } from "./updateStore";
 import "./updates.css";
 
@@ -38,7 +39,7 @@ export function UpdateOwner({ ready }: { ready: boolean }) {
       <HubButton variant="primary" disabled={locked || state.phase === "checking"} onClick={() => void (state.release ? action() : checkForUpdates(true))}>{state.phase === "installing" ? text.installing : state.release ? primary : text.retry}</HubButton>
     </>}
     feedback={state.error ? <p role="alert" data-update-error={state.error}>{commandErrorMessage(locale, state.error)}</p> : state.status === "cancelled" ? <p role="status">{text.cancelled}</p> : null}>
-    {state.release && <div className="hub-update-notes"><h3 data-type="panel-title">{text.notes}</h3><p data-type="body">{state.release.notes || text.empty}</p></div>}
+    {state.release && <div className="hub-update-notes"><h3 data-type="panel-title">{text.notes}</h3>{state.release.notes.trim() ? <ReleaseNotes notes={state.release.notes} /> : <p data-type="body">{text.empty}</p>}</div>}
     {transferring && <div className="hub-update-progress" aria-live="polite"><p>{text.downloading} {formatBytes(state.downloaded, localeTag, units)}{state.total ? ` / ${formatBytes(state.total, localeTag, units)}` : ""}</p><HubProgress label={text.downloading} value={state.total ? state.downloaded / state.total : undefined} /></div>}
     {state.phase === "handoff" && <p role="status">{text.handoff}</p>}
   </HubDialog>;

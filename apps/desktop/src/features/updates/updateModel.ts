@@ -2,6 +2,8 @@ import { commandErrorCode } from "../../bridge/commandErrors";
 
 export interface Release { version: string; notes: string; url?: string; sha256?: string }
 export type UpdateError = string;
+/** The longest release notes the app reads. */
+export const MAX_NOTES_CHARS = 32_768;
 
 class InvalidRelease extends Error {
   readonly code = "update_invalid";
@@ -37,7 +39,7 @@ export function parseAndroidRelease(value: unknown, insecure = false): Release |
   if (android === undefined) return null;
   if (typeof android !== "object" || android === null || Array.isArray(android)) throw new InvalidRelease("update_invalid");
   const { version, url, sha256, notes } = android as Record<string, unknown>;
-  if (typeof version !== "string" || typeof url !== "string" || typeof sha256 !== "string" || !/^[a-fA-F0-9]{64}$/.test(sha256) || typeof notes !== "string" || notes.length > 32_768) throw new InvalidRelease("update_invalid");
+  if (typeof version !== "string" || typeof url !== "string" || typeof sha256 !== "string" || !/^[a-fA-F0-9]{64}$/.test(sha256) || typeof notes !== "string" || notes.length > MAX_NOTES_CHARS) throw new InvalidRelease("update_invalid");
   versionParts(version);
   const parsed = new URL(url);
   if (parsed.protocol !== "https:" && !(insecure && parsed.protocol === "http:" && ["127.0.0.1", "localhost", "10.0.2.2"].includes(parsed.hostname))) throw new InvalidRelease("update_invalid");

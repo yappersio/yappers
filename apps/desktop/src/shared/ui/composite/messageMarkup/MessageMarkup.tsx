@@ -366,6 +366,15 @@ function renderBlock(
   }
 }
 
+/** Inline nodes alone, for an owner that draws its own blocks. */
+export function MarkupInline({ nodes, onOpenLink }: { nodes: readonly InlineNode[]; onOpenLink(link: LinkNode): void }) {
+  return <>{renderInline(nodes, {
+    mentions: null, references: [], onOpenChannel: undefined, channelName: undefined, memberName: undefined,
+    onOpenMember: undefined, roleName: undefined, unknownChannelLabel: "", unknownChannelAccessibleLabel: "",
+    onOpenLink, renderAtom: undefined,
+  }, "0", { value: 0 })}</>;
+}
+
 export function MessageMarkup({
   document,
   mentions = null,

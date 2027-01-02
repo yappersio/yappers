@@ -229,7 +229,8 @@ function flanking(
   return { canOpen, canClose };
 }
 
-function parseInline(text: string, findAtoms: MarkupParserOptions["findAtoms"]): InlineNode[] {
+/** The styled runs, code, links and atoms of one stretch of text, without blocks. */
+export function parseInline(text: string, findAtoms: MarkupParserOptions["findAtoms"]): InlineNode[] {
   const atoms = findAtoms?.(text) ?? [];
   const frames: Frame[] = [{ char: "", open: 0, children: [] }];
   const top = () => frames[frames.length - 1]!;

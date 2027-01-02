@@ -1,6 +1,18 @@
 @layer hub.features {
   .hub-update-notes { display: grid; gap: var(--hub-space-3, 12px); }
   /* HubDialog.body owns the bounded scroll; release notes must not nest another scroller. */
-  .hub-update-notes p { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .hub-release-notes {
+    display: grid;
+    gap: var(--hub-space-3);
+    min-inline-size: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .hub-release-notes h4 { margin-block: var(--hub-space-1) calc(-1 * var(--hub-space-1-5)); color: var(--hub-text-primary); }
+  .hub-release-notes h4:first-child { margin-block-start: 0; }
+  .hub-release-notes :is(ul, ol) { padding-inline-start: var(--hub-space-6); }
+  .hub-release-notes ul { list-style: disc; }
+  .hub-release-notes ol { list-style: decimal; }
+  .hub-release-notes :is(li + li, li > ul, li > ol) { margin-block-start: var(--hub-space-1); }
   .hub-update-progress { display: grid; gap: var(--hub-space-3, 12px); margin-block-start: var(--hub-space-4, 16px); }
 }

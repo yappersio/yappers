@@ -4,6 +4,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { commandErrorMessage } from "../../i18n/commandErrors";
 import { SettingsGroup, SettingsRow } from "../settings/SettingsPage";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { ReleaseNotes } from "./ReleaseNotes";
 import { checkForUpdates, initializeUpdateVersion, openPlayStore, playManagesUpdates, updatesSupported, updateStore } from "./updateStore";
 export function SettingsUpdates() {
   const state = useStore(updateStore);
@@ -23,7 +24,7 @@ export function SettingsUpdates() {
     {!play && <>
     {state.status === "latest" && <p role="status">{text.latest}</p>}
     {state.error && <p role="alert">{commandErrorMessage(locale, state.error)}</p>}
-    {state.release && <div className="hub-update-notes"><h3 data-type="panel-title">{text.notes} · {state.release.version}</h3><p data-type="body">{state.release.notes || text.empty}</p></div>}
+    {state.release && <div className="hub-update-notes"><h3 data-type="panel-title">{text.notes} · {state.release.version}</h3>{state.release.notes.trim() ? <ReleaseNotes notes={state.release.notes} /> : <p data-type="body">{text.empty}</p>}</div>}
     </>}
   </SettingsGroup>;
 }
