@@ -335,7 +335,7 @@ describe("the inactivity wipe", () => {
       proof: WORDS,
     });
     expect(result).toEqual({ kind: "done", mode: "on" });
-    expect(confirms[0]?.description).toContain("deleted if it isn't unlocked in time");
+    expect(confirms[0]?.description).toContain("If you use no account here in time");
     expect(deps.setInactivity).toHaveBeenCalledWith("hub-preview", 14, WORDS);
   });
 
