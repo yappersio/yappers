@@ -1009,7 +1009,7 @@ impl DesktopState {
             .cloned()
             .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
         let staging_directory = self.scoped_content_staging_directory()?;
-        // The bundle is staged from a file of its own, deleted when the send ends.
+        // The bundle is staged from a file of its own, deleted however the send ends.
         let mut name = [0_u8; 16];
         hub_crypto::EntropySource::fill(&mut hub_crypto::OsEntropy, &mut name)
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
@@ -1017,11 +1017,11 @@ impl DesktopState {
             "webxdc-{}.xdc",
             data_encoding::HEXLOWER.encode(&name)
         ));
-        std::fs::write(&source, &bundle)
+        let temporary = super::composer_attachments::TemporaryPath::write(source.clone(), &bundle)
             .map_err(|_| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
         let bytes = bundle.len() as u64;
         let outgoing = vec![ScopedOutgoingAttachment {
-            source_path: source.clone(),
+            source_path: source,
             media_type: scoped_attachment_media_type(file_name.as_str()),
             file_name,
         }];
@@ -1046,7 +1046,7 @@ impl DesktopState {
                 now_ms(),
             )
             .await;
-        let _ = std::fs::remove_file(&source);
+        drop(temporary);
         let sent = sent?;
         Ok(ScopedSendAttachmentsResponse {
             message_id: encode_id(sent.message_id.as_bytes()),

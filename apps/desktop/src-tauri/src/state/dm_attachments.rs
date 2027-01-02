@@ -56,6 +56,7 @@ use super::attachment_selections::{
     AttachmentSelectionError, AttachmentSelectionLease, DiscardSpaceAttachmentSelectionResponse,
     PickSpaceAttachmentsResponse, SelectionTarget, map_attachment_selection_error,
 };
+use super::composer_attachments::TemporaryPath;
 use super::packet::PacketDeliveryResponse;
 use super::scoped_attachments::{
     SCOPED_ATTACHMENT_PREVIEW_MAX_BYTES, sanitize_export_file_name, scoped_attachment_media_type,
@@ -679,8 +680,8 @@ impl DesktopState {
             "webxdc-{}.xdc",
             data_encoding::HEXLOWER.encode(&salt[..16])
         ));
-        tokio::fs::write(&staging_path, &bundle)
-            .await
+        // Deleted once it is staged, and on every way out before that.
+        let temporary = TemporaryPath::write(staging_path.clone(), &bundle)
             .map_err(|_| dm_error(DmAttachmentErrorKind::StorageUnavailable))?;
         let now = now_ms();
         let (device, _binding) = self
@@ -696,7 +697,7 @@ impl DesktopState {
             local_account,
             peer_account,
             vec![DirectMessageOutgoingAttachment {
-                source_path: staging_path.clone(),
+                source_path: staging_path,
                 file_name,
                 media_type: hub_core::wire::ContentType::new("application/x-webxdc".to_owned())
                     .map_err(|_| dm_error(DmAttachmentErrorKind::InvalidInput))?,
@@ -706,7 +707,7 @@ impl DesktopState {
         )
         .await;
         device.lock();
-        let _ = tokio::fs::remove_file(&staging_path).await;
+        drop(temporary);
         let staged = staged.map_err(|error| dm_error(dm_attachment_error_kind(&error)))?;
         let app = WebxdcAppMeta {
             instance,

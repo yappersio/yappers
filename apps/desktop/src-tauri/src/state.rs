@@ -737,7 +737,7 @@ pub struct DesktopState {
     /// The files the operating system dropped on the window, which a drop may add to a
     /// selection (test round 1, wave 4; see `state/composer_attachments.rs`).
     dropped_paths: Mutex<composer_attachments::DroppedPaths>,
-    pending_pastes: Mutex<composer_attachments::PendingPastes>,
+    pending_pastes: Arc<Mutex<composer_attachments::PendingPastes>>,
     /// This session's running and failed DM file fetches (test round 1,
     /// T29h; see `state/dm_attachments.rs`).
     dm_attachment_transfers: Mutex<DmAttachmentTransfers>,
@@ -2526,7 +2526,7 @@ impl DesktopState {
             ),
             attachment_selections: Mutex::new(AttachmentSelectionRegistry::default()),
             dropped_paths: Mutex::default(),
-            pending_pastes: Mutex::default(),
+            pending_pastes: Arc::default(),
             dm_attachment_transfers: Mutex::new(DmAttachmentTransfers::default()),
             dm_photo_choice: Arc::default(),
             scoped_fetch_cancellations: ScopedFetchCancellations::default(),

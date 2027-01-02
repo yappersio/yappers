@@ -13,7 +13,8 @@
 //!   attachment content limit ([`hub_app::SCOPED_ATTACHMENT_MAX_FILE_BYTES`]), and a copy starts
 //!   only when the volume has room for it beside a headroom (never by a cap on how much a person
 //!   may share); the files of one message are bounded by their count. The registry deletes a copy
-//!   when its selection lets go of it, a refused paste deletes its own, and the start of a run
+//!   when its selection lets go of it, a refused paste deletes its own, a paste whose pieces stop
+//!   coming goes after [`PASTE_IDLE_LIMIT`] or with its account's state, and the start of a run
 //!   deletes what an earlier run left ([`sweep_staged_files`]): no selection outlives a run.
 //! - A drop names files where they are, exactly as the picker's pick does, and copies nothing. A
 //!   native drop event grants its paths (`DesktopState::grant_dropped_paths`, called from
@@ -26,10 +27,15 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use data_encoding::{BASE64, HEXLOWER};
-use hub_core::{content::ContentFileName, ids::AccountId, limits::ROOM_ATTACHMENT_REFS};
+use hub_core::{
+    content::ContentFileName, ids::AccountId, limits::ROOM_ATTACHMENT_REFS, sync::LockExt,
+};
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 
 use super::attachment_selections::{
     AttachmentAddError, PickSpaceAttachmentsResponse, SelectedAttachment, SelectionTarget,
@@ -234,6 +240,52 @@ pub(crate) const PASTED_PIECE_MAX_BYTES: usize = 1024 * 1024;
 /// How many pastes may be arriving at once; a newer one ends the oldest.
 const PENDING_PASTES_KEPT: usize = 4;
 
+/// How long a paste may wait for its next piece. The page sends them back to back, so one that
+/// waits this long lost its page.
+const PASTE_IDLE_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+/// A file or folder the app made for its own short use, deleted when this drops unless it was
+/// kept: on an error, a cancelled call and a closed account alike. Made before the first byte is
+/// written, so a write cut short leaves nothing either.
+pub(super) struct TemporaryPath(Option<PathBuf>);
+
+impl TemporaryPath {
+    pub(super) const fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    /// Writes `bytes` to a new file at `path`. The write is not cut off by a cancelled caller:
+    /// one that went on in the background would put the file back after its deletion.
+    pub(super) fn write(path: PathBuf, bytes: &[u8]) -> std::io::Result<Self> {
+        let temporary = Self::new(path.clone());
+        std::fs::write(path, bytes)?;
+        Ok(temporary)
+    }
+
+    /// The path belongs to something else now.
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TemporaryPath {
+    fn drop(&mut self) {
+        let Some(path) = self.0.take() else {
+            return;
+        };
+        let removed = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if let Err(error) = removed
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, path = %path.display(), "a temporary file stayed until the next start");
+        }
+    }
+}
+
 /// The piece a paste's header names; malformed is a refused paste.
 pub fn pasted_header(value: Option<&str>) -> Result<PastedPiece, DesktopStateError> {
     let json = value
@@ -242,29 +294,55 @@ pub fn pasted_header(value: Option<&str>) -> Result<PastedPiece, DesktopStateErr
     serde_json::from_slice(&json).map_err(|_| DesktopStateError::SpaceAttachmentPasteInvalid)
 }
 
-/// The pastes whose pieces are still arriving, each copied into a file of its own as they come.
+/// The pastes whose pieces are still arriving, each copied into a file of its own as they come,
+/// the one whose last piece came first at the front. Dropped with the state that holds it, and
+/// each paste's copy with it.
 #[derive(Default)]
 pub(super) struct PendingPastes {
     open: VecDeque<(String, PendingPaste)>,
+    /// A task ends the pastes that wait too long ([`end_idle_pastes`]).
+    watched: bool,
 }
 
 struct PendingPaste {
+    /// The copy's own folder, deleted with the paste.
+    folder: TemporaryPath,
     path: PathBuf,
     size: u64,
     written: u64,
+    /// When its last piece came.
+    touched_at: Instant,
 }
 
-impl PendingPaste {
-    /// Deletes the copy and its folder.
-    fn discard(&self) {
-        let _ = std::fs::remove_file(&self.path);
-        if let Some(folder) = self.path.parent() {
-            let _ = std::fs::remove_dir(folder);
-        }
+/// Ends each paste that waited [`PASTE_IDLE_LIMIT`] for a piece, until none is open or the state
+/// that holds them is gone.
+async fn end_idle_pastes(pastes: Weak<Mutex<PendingPastes>>) {
+    loop {
+        let due = {
+            let Some(pastes) = pastes.upgrade() else {
+                return;
+            };
+            let mut pastes = pastes.lock_unpoisoned();
+            let now = Instant::now();
+            pastes
+                .open
+                .retain(|(_, paste)| now.duration_since(paste.touched_at) < PASTE_IDLE_LIMIT);
+            let Some((_, oldest)) = pastes.open.front() else {
+                pastes.watched = false;
+                return;
+            };
+            oldest.touched_at + PASTE_IDLE_LIMIT
+        };
+        tokio::time::sleep_until(due).await;
     }
 }
 
 impl DesktopState {
+    /// Deletes every half-arrived paste: the account closes, so no piece follows.
+    pub(super) fn end_pending_pastes(&self) {
+        self.pending_pastes.lock_unpoisoned().open.clear();
+    }
+
     /// Takes one piece of a paste (`bytes`): copies it into the paste's own file and, once the
     /// paste is whole, adds the file to the selection the piece's `base` names for a Space channel
     /// or a DM, or starts one. A refused piece ends the paste and deletes what it had copied.
@@ -278,11 +356,7 @@ impl DesktopState {
             .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
         let target = piece.target.selection_target()?;
         let mut pending = self.take_pending_paste(&piece)?;
-        let written = append_piece(&mut pending, bytes);
-        if let Err(error) = written {
-            pending.discard();
-            return Err(error);
-        }
+        append_piece(&mut pending, bytes)?;
         if pending.written < pending.size {
             let upload = HEXLOWER.encode(
                 &random_nonzero_secret()
@@ -292,12 +366,18 @@ impl DesktopState {
                 .pending_pastes
                 .lock()
                 .map_err(|_| DesktopStateError::StateUnavailable)?;
-            if open.open.len() >= PENDING_PASTES_KEPT
-                && let Some((_, oldest)) = open.open.pop_front()
-            {
-                oldest.discard();
+            if open.open.len() >= PENDING_PASTES_KEPT {
+                open.open.pop_front();
             }
+            pending.touched_at = Instant::now();
             open.open.push_back((upload.clone(), pending));
+            // Every command runs on the runtime; without one the next start sweeps the copy.
+            if !open.watched
+                && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            {
+                open.watched = true;
+                runtime.spawn(end_idle_pastes(Arc::downgrade(&self.pending_pastes)));
+            }
             return Ok(PasteProgress::Partial { upload });
         }
         let name = sanitize_export_file_name(&piece.file_name);
@@ -308,6 +388,8 @@ impl DesktopState {
             size_bytes: pending.size,
             staged: true,
         };
+        // The selection deletes the copy from here on, and a refused addition does at once.
+        pending.folder.keep();
         let selection =
             self.join_selection(target, piece.base, account_id, vec![staged], now_ms())?;
         Ok(PasteProgress::Done { selection })
@@ -326,12 +408,14 @@ impl DesktopState {
                     .map_err(|_| DesktopStateError::SpaceAttachmentStagingUnavailable)
             })?;
             let root = data_dir.join(PASTED_ATTACHMENT_DIRECTORY);
-            let path = write_staged_file(&root, &name, &[])
+            let (folder, path) = write_staged_file(&root, &name, &[])
                 .map_err(|_| DesktopStateError::SpaceAttachmentStagingUnavailable)?;
             return Ok(PendingPaste {
+                folder,
                 path,
                 size: piece.size,
                 written: 0,
+                touched_at: Instant::now(),
             });
         };
         let mut open = self
@@ -348,7 +432,6 @@ impl DesktopState {
         if pending.size != piece.size
             || pending.path.file_name() != Some(std::ffi::OsStr::new(&name))
         {
-            pending.discard();
             return Err(DesktopStateError::SpaceAttachmentPasteInvalid);
         }
         Ok(pending)
@@ -379,6 +462,7 @@ impl DesktopState {
             .join(PASTED_ATTACHMENT_DIRECTORY);
         let folder = new_staging_folder(&root)
             .map_err(|_| DesktopStateError::SpaceAttachmentStagingUnavailable)?;
+        let temporary = TemporaryPath::new(folder.clone());
         let exported = match source {
             Source::SpaceChannel {
                 space_id,
@@ -426,13 +510,8 @@ impl DesktopState {
                 staged: true,
             })
         });
-        let staged = match staged {
-            Ok(staged) => staged,
-            Err(error) => {
-                let _ = std::fs::remove_dir_all(&folder);
-                return Err(error);
-            }
-        };
+        let staged = staged?;
+        temporary.keep();
         self.join_selection(selection_target, base, account_id, vec![staged], now_ms())
     }
 
@@ -710,17 +789,19 @@ fn new_staging_folder(root: &Path) -> std::io::Result<PathBuf> {
     Ok(folder)
 }
 
-/// Writes `bytes` to `file_name` in a new folder under `root` (see [`new_staging_folder`]). A
-/// write that fails leaves nothing behind.
-fn write_staged_file(root: &Path, file_name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+/// Writes `bytes` to `file_name` in a new folder under `root` (see [`new_staging_folder`]):
+/// the folder, which goes with the returned guard, and the file in it. A write that fails leaves
+/// nothing behind.
+fn write_staged_file(
+    root: &Path,
+    file_name: &str,
+    bytes: &[u8],
+) -> std::io::Result<(TemporaryPath, PathBuf)> {
     let folder = new_staging_folder(root)?;
     let path = folder.join(file_name);
-    if let Err(error) = std::fs::write(&path, bytes) {
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_dir(&folder);
-        return Err(error);
-    }
-    Ok(path)
+    let temporary = TemporaryPath::new(folder);
+    std::fs::write(&path, bytes)?;
+    Ok((temporary, path))
 }
 
 /// A dropped path as a selection holds it: absolute, outside the data directory, and a regular
@@ -1051,6 +1132,126 @@ mod tests {
         assert_eq!(hub_app::SCOPED_ATTACHMENT_MAX_FILE_BYTES, 4_397_979_401_874);
     }
 
+    /// Starts a paste of four bytes and sends half of it: its upload token.
+    fn half_paste(state: &DesktopState, name: &str) -> String {
+        let PasteProgress::Partial { upload } = state
+            .stage_pasted(piece(space(channel_id()), None, name, 4, None), b"ab")
+            .unwrap()
+        else {
+            panic!("half a paste is partial");
+        };
+        upload
+    }
+
+    /// Lets the tasks woken by the paused clock run.
+    async fn run_due_tasks() {
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// Pastes whose page went away are deleted once they waited the limit for a piece, each by
+    /// its own last piece, and a later paste is watched again.
+    #[tokio::test]
+    async fn a_paste_without_progress_is_deleted_after_its_limit() {
+        let (_directory, state) = ready_state().await;
+        tokio::time::pause();
+        half_paste(&state, "gone.png");
+        run_due_tasks().await;
+        tokio::time::advance(PASTE_IDLE_LIMIT / 2).await;
+        half_paste(&state, "later.png");
+        assert_eq!(staged_files(&state).len(), 2);
+        // A timer fires on the next whole millisecond.
+        let tick = Duration::from_millis(1);
+        tokio::time::advance(PASTE_IDLE_LIMIT / 2 + tick).await;
+        run_due_tasks().await;
+        let left = staged_files(&state);
+        assert_eq!(left.len(), 1);
+        assert!(left[0].ends_with("later.png"));
+        tokio::time::advance(PASTE_IDLE_LIMIT / 2 + tick).await;
+        run_due_tasks().await;
+        assert!(staged_files(&state).is_empty());
+
+        half_paste(&state, "again.png");
+        run_due_tasks().await;
+        tokio::time::advance(PASTE_IDLE_LIMIT + tick).await;
+        run_due_tasks().await;
+        assert!(staged_files(&state).is_empty());
+    }
+
+    /// Closing the account deletes half-arrived pastes, whether its network is shut down first
+    /// or its state is only dropped.
+    #[tokio::test]
+    async fn closing_the_account_deletes_half_a_paste() {
+        let (directory, state) = ready_state().await;
+        let pasted = directory.path().join(PASTED_ATTACHMENT_DIRECTORY);
+        let folders = || std::fs::read_dir(&pasted).unwrap().count();
+        half_paste(&state, "shutdown.png");
+        assert_eq!(folders(), 1);
+        state.shutdown_network().await;
+        assert_eq!(folders(), 0);
+        half_paste(&state, "dropped.png");
+        assert_eq!(folders(), 1);
+        drop(state);
+        assert_eq!(folders(), 0);
+    }
+
+    /// A mini app's bundle leaves the staging folder when its send is cancelled while the device
+    /// unlocks, in a DM and in a Space alike, and when the send is refused.
+    #[tokio::test]
+    async fn a_cancelled_or_refused_app_send_leaves_no_bundle() {
+        let (directory, state) = ready_state().await;
+        state.initialize_content_storage().await.unwrap();
+        let state = Arc::new(state);
+        let staging = directory
+            .path()
+            .join(super::super::scoped_space_settings::SCOPED_CONTENT_STAGING_DIRECTORY);
+        let bundles = || {
+            std::fs::read_dir(&staging)
+                .unwrap()
+                .filter(|entry| {
+                    entry
+                        .as_ref()
+                        .unwrap()
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension == "xdc")
+                })
+                .count()
+        };
+        let send = |dm: bool| {
+            let state = Arc::clone(&state);
+            async move {
+                let (name, bundle) = ("a.xdc".to_owned(), b"PK a bundle".to_vec());
+                if dm {
+                    state
+                        .dm_send_app(peer(), name, bundle, "App".to_owned(), None, [3; 32])
+                        .await
+                        .map(|_| ())
+                } else {
+                    state
+                        .scoped_send_app(&space_id(), &channel_id(), name, bundle, None)
+                        .await
+                        .map(|_| ())
+                }
+            }
+        };
+        for dm in [true, false] {
+            let gate = super::super::NetworkOperationTestGate::default();
+            state.device_unlock_gates.lock().await.before_network = Some(gate.clone());
+            let sending = tokio::spawn(send(dm));
+            gate.wait_until_entered().await;
+            assert_eq!(bundles(), 1, "the bundle waits for the unlock");
+            sending.abort();
+            assert!(sending.await.unwrap_err().is_cancelled());
+            assert_eq!(bundles(), 0, "dm: {dm}");
+
+            state.device_unlock_gates.lock().await.before_network = None;
+            assert!(send(dm).await.is_err(), "nobody knows that chat");
+            assert_eq!(bundles(), 0, "dm: {dm}");
+        }
+    }
+
     #[tokio::test]
     async fn a_write_that_fails_mid_paste_discards_the_partial_copy() {
         let (_directory, state) = ready_state().await;
@@ -1113,7 +1314,7 @@ mod tests {
             "",
         ] {
             let safe = sanitize_export_file_name(name);
-            let path = write_staged_file(&root, &safe, b"bytes").unwrap();
+            let (_folder, path) = write_staged_file(&root, &safe, b"bytes").unwrap();
             assert!(path.starts_with(&root), "{name} -> {}", path.display());
             // One folder below the root: a new folder per file, the sanitized name in it.
             assert_eq!(path.parent().unwrap().parent().unwrap(), root.as_path());
@@ -1126,8 +1327,8 @@ mod tests {
     fn two_staged_files_of_one_name_get_folders_of_their_own() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join(PASTED_ATTACHMENT_DIRECTORY);
-        let first = write_staged_file(&root, "image.png", b"1").unwrap();
-        let second = write_staged_file(&root, "image.png", b"2").unwrap();
+        let (_first, first) = write_staged_file(&root, "image.png", b"1").unwrap();
+        let (_second, second) = write_staged_file(&root, "image.png", b"2").unwrap();
         assert_ne!(first.parent(), second.parent());
         assert_eq!(std::fs::read(first).unwrap(), b"1");
         assert_eq!(std::fs::read(second).unwrap(), b"2");
@@ -1137,7 +1338,8 @@ mod tests {
     fn a_new_run_deletes_what_an_earlier_run_staged() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join(PASTED_ATTACHMENT_DIRECTORY);
-        let path = write_staged_file(&root, "image.png", b"left behind").unwrap();
+        let (folder, path) = write_staged_file(&root, "image.png", b"left behind").unwrap();
+        folder.keep();
         std::fs::write(directory.path().join("keep.txt"), b"not staged").unwrap();
         sweep_staged_files(directory.path());
         assert!(!path.exists());
