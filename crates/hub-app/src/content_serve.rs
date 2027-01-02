@@ -210,8 +210,11 @@ impl TransferBook {
     fn reserve(self: &Arc<Self>, endpoint: IrohEndpointId) -> Result<TransferSlot, AbortReason> {
         let mut counts = self.counts();
         let held = counts.endpoints.get(&endpoint).copied().unwrap_or(0);
-        if counts.total >= hub_net::MAX_CONCURRENT_BLOB_STREAMS || held >= MAX_ENDPOINT_TRANSFERS {
-            return Err(AbortReason::RateLimited);
+        if counts.total >= hub_net::MAX_CONCURRENT_BLOB_STREAMS {
+            return Err(over_limit("running transfers"));
+        }
+        if held >= MAX_ENDPOINT_TRANSFERS {
+            return Err(over_limit("the endpoint's transfers"));
         }
         counts.total += 1;
         counts.endpoints.insert(endpoint, held + 1);
@@ -246,7 +249,7 @@ impl TransferSlot {
         };
         let held = counts.accounts.get(&account).copied().unwrap_or(0);
         if held >= cap {
-            return Err(AbortReason::RateLimited);
+            return Err(over_limit("the account's transfers"));
         }
         counts.accounts.insert(account, held + 1);
         drop(counts);
@@ -496,7 +499,7 @@ async fn run(
                             requester,
                         ) else {
                             tracing::warn!("content provider refused a blob GET: every admission slot, or its endpoint's share, is busy");
-                            let _ = message.tx.send(Err(AbortReason::RateLimited)).await;
+                            let _ = message.tx.send(Err(over_limit("admission slots"))).await;
                             continue;
                         };
                         let shared = Arc::clone(&shared);
@@ -644,7 +647,7 @@ async fn run(
                             // Progress runs after the provider wrote these bytes. Charge
                             // them even if this work is refused or cancelled before polling.
                             let Some(charge) = bandwidth_cursor.reserve(message.inner.size).await else {
-                                let _ = message.tx.send(Err(AbortReason::RateLimited)).await;
+                                let _ = message.tx.send(Err(over_limit("the upload rate"))).await;
                                 continue;
                             };
                             request.chunk_charge = Some(charge);
@@ -653,7 +656,7 @@ async fn run(
                             &mut checks
                         };
                         if !pacing_has_capacity(tasks) {
-                            let _ = message.tx.send(Err(AbortReason::RateLimited)).await;
+                            let _ = message.tx.send(Err(over_limit("throttles in flight"))).await;
                             continue;
                         }
                         #[cfg(test)]
@@ -752,7 +755,7 @@ async fn admit_within_deadline(
             late.release(&app).await;
         }
     }));
-    Err(AbortReason::RateLimited)
+    Err(over_limit("the admission deadline"))
 }
 
 /// One lease heartbeat of an admitted transfer, which reads and writes the
@@ -1059,7 +1062,7 @@ async fn admit_generic_get(
             "content provider: a direct message file was not served"
         );
         if refusal.is_momentary() {
-            AbortReason::RateLimited
+            over_limit("a momentary direct message refusal")
         } else {
             AbortReason::Permission
         }
@@ -1139,7 +1142,10 @@ async fn admit_content_get(
             MAX_CONTENT_LEASE_TTL_MS,
         )
     })
-    .map_err(store_fault(AbortReason::RateLimited))?;
+    .map_err(|error| {
+        tracing::debug!(%error, "content provider: a content lease was refused");
+        over_limit("the content lease")
+    })?;
     let mut lease = HeldLease::new(
         app,
         DurableServeLease::Content {
@@ -1310,7 +1316,7 @@ async fn admit_scoped_attachment_get(
     .map_err(|error| {
         tracing::warn!(room = ?permit.room_id, origin = ?permit.origin_operation_id, ?error,
                 "scoped attachment GET physical lease was refused");
-        AbortReason::RateLimited
+        over_limit("the physical blob lease")
     })?;
     let mut lease = HeldLease::new(
         app,
@@ -1469,10 +1475,8 @@ fn require_policy_admission(
     signals: ContentResourceSignals,
     active_policy_serves: u16,
 ) -> Result<(), AbortReason> {
-    let (_, decision) = crate::run_store_work(|| {
-        evaluate_content_resource_runtime(app, signals, active_policy_serves)
-    })
-    .map_err(|_| AbortReason::Permission)?;
+    let (_, decision) = evaluate_content_resource_runtime(app, signals, active_policy_serves)
+        .map_err(|_| AbortReason::Permission)?;
     if decision == ContentResourceDecision::Allowed {
         Ok(())
     } else {
@@ -1535,20 +1539,18 @@ async fn throttle(
     let reserved = reservation.expect("a policy chunk was charged before any denial");
     // Multi-account Seeder: while the seeders pause, no copy of another person's file is served.
     if seeder.is_some_and(|seeder| seeder.paused().any()) {
-        return Err(AbortReason::RateLimited);
+        return Err(over_limit("the seeders' pause"));
     }
     let mut signals_closed = false;
     loop {
         let current_signals = *signals.borrow_and_update();
-        let (policy, decision) = crate::run_store_work(|| {
-            evaluate_content_resource_runtime(
-                app,
-                current_signals,
-                active_policy_serves
-                    .load(Ordering::Acquire)
-                    .saturating_sub(1),
-            )
-        })
+        let (policy, decision) = evaluate_content_resource_runtime(
+            app,
+            current_signals,
+            active_policy_serves
+                .load(Ordering::Acquire)
+                .saturating_sub(1),
+        )
         .map_err(|_| AbortReason::Permission)?;
         let rate = policy.policy.max_upload_bytes_per_second;
         let changed = bandwidth_cursor.changed.notified();
@@ -1566,15 +1568,13 @@ async fn throttle(
         if deadline <= Instant::now() {
             validate_request()?;
             let current_signals = *signals.borrow();
-            let (current, decision) = crate::run_store_work(|| {
-                evaluate_content_resource_runtime(
-                    app,
-                    current_signals,
-                    active_policy_serves
-                        .load(Ordering::Acquire)
-                        .saturating_sub(1),
-                )
-            })
+            let (current, decision) = evaluate_content_resource_runtime(
+                app,
+                current_signals,
+                active_policy_serves
+                    .load(Ordering::Acquire)
+                    .saturating_sub(1),
+            )
             .map_err(|_| AbortReason::Permission)?;
             if decision != ContentResourceDecision::Allowed {
                 return Err(policy_abort(decision));
@@ -1718,13 +1718,24 @@ fn prefix(bytes: &[u8]) -> [u8; 8] {
 fn policy_abort(decision: ContentResourceDecision) -> AbortReason {
     match decision {
         ContentResourceDecision::Disabled => AbortReason::Permission,
-        ContentResourceDecision::Allowed
-        | ContentResourceDecision::Paused
-        | ContentResourceDecision::BandwidthLimit
-        | ContentResourceDecision::NetworkConstrained
-        | ContentResourceDecision::BatteryConstrained
-        | ContentResourceDecision::ServeConcurrencyLimit => AbortReason::RateLimited,
+        ContentResourceDecision::Allowed => over_limit("contribution settings: changed"),
+        ContentResourceDecision::Paused => over_limit("contribution settings: paused"),
+        ContentResourceDecision::BandwidthLimit => over_limit("contribution settings: upload rate"),
+        ContentResourceDecision::NetworkConstrained => {
+            over_limit("contribution settings: metered network")
+        }
+        ContentResourceDecision::BatteryConstrained => over_limit("contribution settings: battery"),
+        ContentResourceDecision::ServeConcurrencyLimit => {
+            over_limit("contribution settings: uploads at once")
+        }
     }
+}
+
+/// The "try again later" answer to a GET over `limit`, which the log names: the requester only
+/// hears that some limit refused it.
+fn over_limit(limit: &'static str) -> AbortReason {
+    tracing::debug!(limit, "content provider: a blob GET is over a limit");
+    AbortReason::RateLimited
 }
 
 fn system_now_ms() -> Result<u64, ()> {

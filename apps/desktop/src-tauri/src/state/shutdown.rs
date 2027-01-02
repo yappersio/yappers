@@ -27,6 +27,7 @@ impl DesktopState {
             self.shutting_down.store(true, Ordering::Release);
             self.begin_network_generation()
         };
+        self.end_pending_pastes();
         self.app.lock_pending_account_restore();
         // Generation cancellation wakes the owner; acquiring its execution gate
         // waits until its transport and all retry children have joined.

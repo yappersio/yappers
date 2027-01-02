@@ -11,8 +11,9 @@
 //! - **Holders.** [`fetch_from_a_connected_peer`] asks the live session peers that announced
 //!   the file, then the author's devices ([`holder_order`]), keeping four active at once with
 //!   spans from [`crate::attachment_swarm`], each span under its own permit. A failing holder
-//!   is replaced, and a busy one (its permit book full) is asked again later; the typed error
-//!   says whether no peer was connected, every peer refused, or every transfer failed.
+//!   is replaced, and a busy one (its permit book full, or its transfer over a limit) rests for
+//!   every download of this device and is asked again later; the typed error says whether no
+//!   peer was connected, every peer refused, or every transfer failed.
 //! - **Neighbours first.** In a Space of 32 or more members, an automatic fetch that no
 //!   connected peer served waits a random half to all of up to 2 s before it dials the
 //!   author, polling every 100 ms for a session peer's `ObjectHave`; when one arrives it asks
@@ -24,8 +25,10 @@
 //!   ([`HolderSwarm::link`]): a provider sheds new handshakes past a small per-second budget,
 //!   which a dial per range overran within a second of a large file. A blob already complete
 //!   locally is installed with no peer.
-//! - **Custody** ([`install_scoped_attachment_custody`]): pin, then owner row; only a fresh
-//!   pin is unwound if the owner write fails. A held copy is announced to the channel's
+//! - **Custody** ([`install_scoped_attachment_custody`]): pin, then owner row, once the file is
+//!   found still wanted under the barrier the release of deleted files takes too: a delete
+//!   before that check refuses the file, one after it finds the owner to release. Only a fresh
+//!   pin is unwound if the file is refused or the owner write fails. A held copy is announced to the channel's
 //!   session peers, and [`wake_projection`] re-reads the channel (best effort).
 //! - **No holder.** A fetch no holder could serve may wait for one and run again on its own
 //!   (`crate::scoped_room`'s attachment retries, through
@@ -49,12 +52,13 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{
-    BlobStoreError, EndpointHintError, FilesystemBlobStore, IrohEndpoint, PreparedSpaceBlobRange,
-    ScopedAttachmentPin, SpaceAttachmentPinInstall, SpaceBlobFetchPreparation,
-    VerifiedSpaceBlobDownload, endpoint_addr_from_device_route,
+    BlobFetchInterruption, BlobStoreError, EndpointHintError, FilesystemBlobStore, IrohEndpoint,
+    PreparedSpaceBlobRange, ScopedAttachmentPin, SpaceAttachmentPinInstall,
+    SpaceBlobFetchPreparation, VerifiedSpaceBlobDownload, endpoint_addr_from_device_route,
 };
 use hub_store::{
-    PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobStoreError,
+    BlobDownloadReservation, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind,
+    PhysicalBlobStoreError,
 };
 
 use crate::{
@@ -67,7 +71,8 @@ use crate::{
 };
 
 use crate::attachment_swarm::{
-    PlannedSpan, SpanDelivered, SwarmFailure, SwarmFuture, SwarmOutcome, SwarmPlan, SwarmSource,
+    HolderRests, PlannedSpan, SWARM_BUSY_PATIENCE, SpanDelivered, SwarmFailure, SwarmFuture,
+    SwarmOutcome, SwarmPlan, SwarmSource,
 };
 
 /// How long a fetch waits for a targeted dial to its holder: the session
@@ -77,6 +82,10 @@ pub(crate) const TARGETED_DIAL_DEADLINE: std::time::Duration = std::time::Durati
 /// The most permit requests one fetch sends to one holder session per second
 /// (P7 5.3): one every 83 ms, so a burst cannot spend a provider's bucket.
 const PERMIT_REQUESTS_PER_SECOND: u32 = 12;
+
+/// How long a fetch waits on connected holders that only answer busy while the
+/// author, which it may still dial, is not among them.
+const BUSY_PATIENCE_BEFORE_AUTHOR: Duration = Duration::from_secs(5);
 
 /// Fewest members of a Space whose fetches wait for a neighbour.
 const NEIGHBOUR_WAIT_MIN_MEMBERS: usize = 32;
@@ -695,6 +704,17 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
             .flatten()
         },
         wait_for_neighbour,
+        || {
+            require_still_referenced(
+                &app,
+                device,
+                room_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+                intent,
+            )
+        },
     )
     .await;
     let (custody, provider_account_id) = match fetched {
@@ -706,7 +726,7 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
                 ?error,
                 "scoped attachment fetch: failed"
             );
-            return Err(error.into());
+            return Err(error);
         }
     };
     tracing::info!(
@@ -787,6 +807,55 @@ fn resolve_not_downloaded_reference(
         }
     }
     Ok(reference)
+}
+
+/// Whether the file a transfer brought in is still wanted here, just before it is kept: its
+/// message, or another shown one, still references it, and this account still reads the channel.
+/// A message whose newest revision is not derived yet keeps its files, which an edit never changes.
+fn require_still_referenced(
+    app: &Arc<HubApp>,
+    device: &DeviceKeyBundle,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    create_operation_id: RoomOperationId,
+    origin_operation_id: RoomOperationId,
+    intent: &AttachmentFetchIntent,
+) -> Result<(), ScopedAttachmentFetchError> {
+    match resolve_reviewed_reference(
+        app,
+        device,
+        room_id,
+        channel_id,
+        create_operation_id,
+        origin_operation_id,
+        intent,
+    ) {
+        Ok(_) | Err(ScopedAttachmentFetchError::ReferenceUnresolved) => Ok(()),
+        Err(_)
+            if app
+                .scoped_rooms()
+                .attachment_still_shown(room_id, channel_id, origin_operation_id)
+                .unwrap_or(false) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether the Space image, command list or sound a transfer brought in is still wanted here:
+/// `current`, resolved afresh, still names `fetched`. `gone` is the error when it names another.
+fn require_still_current(
+    current: Result<ContentId, ScopedSpaceAvatarFetchError>,
+    fetched: ContentId,
+    gone: ScopedSpaceAvatarFetchError,
+) -> Result<(), ScopedSpaceAvatarFetchError> {
+    match current {
+        Ok(content_id) if content_id == fetched => Ok(()),
+        Err(ScopedSpaceAvatarFetchError::AlreadyAvailable) => Ok(()),
+        Ok(_) => Err(gone),
+        Err(error) => Err(error),
+    }
 }
 
 /// Resolves current message/channel authority and reviewed metadata without
@@ -943,6 +1012,13 @@ pub(crate) async fn fetch_scoped_space_avatar_ciphertext(
         reference.author_account_id,
         || None,
         false,
+        || {
+            require_still_current(
+                resolve_undownloaded_space_avatar(&app, room_id).map(|current| current.content_id),
+                expected.content_id,
+                ScopedSpaceAvatarFetchError::NoAvatar(room_id),
+            )
+        },
     )
     .await?;
     wake_space_projection(&app, room_id);
@@ -996,6 +1072,17 @@ pub(crate) async fn fetch_scoped_member_photo_ciphertext(
         Some(account_id),
         || None,
         false,
+        || {
+            require_still_current(
+                resolve_undownloaded_member_photo(&app, room_id, account_id)
+                    .map(|current| current.content_id),
+                expected.content_id,
+                ScopedSpaceAvatarFetchError::NoMemberPhoto {
+                    room_id,
+                    account_id,
+                },
+            )
+        },
     )
     .await?;
     if let Ok(Some(identity)) = app.store().local_identity() {
@@ -1052,6 +1139,14 @@ pub(crate) async fn fetch_space_sound_clip(
         Some(reference.uploader_account_id),
         || None,
         false,
+        || {
+            require_still_current(
+                resolve_undownloaded_space_sound(&app, room_id, sound_id)
+                    .map(|current| current.content_id),
+                expected.content_id,
+                ScopedSpaceAvatarFetchError::NoSound { room_id, sound_id },
+            )
+        },
     )
     .await?;
     let now_ms = system_now_ms()?;
@@ -1114,6 +1209,17 @@ pub(crate) async fn fetch_scoped_bot_commands_ciphertext(
         Some(account_id),
         || None,
         false,
+        || {
+            require_still_current(
+                resolve_undownloaded_bot_commands(&app, room_id, account_id)
+                    .map(|current| current.content_id),
+                expected.content_id,
+                ScopedSpaceAvatarFetchError::NoBotCommands {
+                    room_id,
+                    account_id,
+                },
+            )
+        },
     )
     .await?;
     if let Ok(Some(identity)) = app.store().local_identity() {
@@ -1208,6 +1314,13 @@ pub(crate) async fn fetch_scoped_cover_ciphertext(
         reference.author_account_id,
         || None,
         false,
+        || {
+            require_still_current(
+                resolve_undownloaded_cover(&app, room_id, slot).map(|current| current.content_id),
+                expected.content_id,
+                ScopedSpaceAvatarFetchError::NoCover(room_id),
+            )
+        },
     )
     .await?;
     wake_space_projection(&app, room_id);
@@ -1266,6 +1379,7 @@ async fn fetch_with_targeted_retry(
     holder_account_id: Option<AccountId>,
     uploader_device_id: Option<DeviceId>,
     wait_for_neighbour: bool,
+    reservation: &Arc<BlobDownloadReservation>,
 ) -> Result<(VerifiedSpaceBlobDownload, Option<AccountId>), ScopedCiphertextFetchError> {
     let swarm = ConnectedHolders {
         app,
@@ -1276,6 +1390,7 @@ async fn fetch_with_targeted_retry(
         origin_operation_id,
         expected,
         author_account_id: holder_account_id,
+        reservation,
     };
     let mut asked = BTreeSet::new();
     let mut first_attempt =
@@ -1426,7 +1541,7 @@ async fn wait_for_a_neighbour(
 ) -> NeighbourOutcome {
     let wait = neighbour_wait(
         app.scoped_rooms().space_member_count(room_id),
-        neighbour_draw(),
+        random_draw(),
     );
     if wait.is_zero() {
         return NeighbourOutcome::Continue(first_attempt);
@@ -1456,8 +1571,9 @@ async fn wait_for_a_neighbour(
     NeighbourOutcome::Continue(first_attempt)
 }
 
-/// Eight random bytes as a draw for [`neighbour_wait`], zero when entropy fails.
-fn neighbour_draw() -> u64 {
+/// Eight random bytes as a draw for [`neighbour_wait`] or a busy holder's rest, zero when
+/// entropy fails.
+fn random_draw() -> u64 {
     let mut bytes = [0_u8; 8];
     let mut entropy = OsEntropy;
     if entropy.fill(&mut bytes).is_err() {
@@ -1487,6 +1603,7 @@ struct ConnectedHolders<'a> {
     origin_operation_id: RoomOperationId,
     expected: &'a ExpectedScopedCiphertext,
     author_account_id: Option<AccountId>,
+    reservation: &'a Arc<BlobDownloadReservation>,
 }
 
 /// See this module's own "Several holders at once" doc. Shared by the
@@ -1514,6 +1631,7 @@ async fn fetch_from_a_connected_peer(
         origin_operation_id,
         expected,
         author_account_id,
+        reservation,
     } = *holders;
     let providers = within(
         AttachmentFetchPhase::Connect,
@@ -1529,6 +1647,11 @@ async fn fetch_from_a_connected_peer(
     if providers.is_empty() {
         return Err(ScopedCiphertextFetchError::NoConnectedPeer);
     }
+    let author_connected = author_account_id.is_none_or(|author| {
+        providers
+            .iter()
+            .any(|provider| provider.account_id() == author)
+    });
     let source = Arc::new(HolderSwarm {
         endpoint: endpoint.clone(),
         blobs: blobs.clone(),
@@ -1538,6 +1661,13 @@ async fn fetch_from_a_connected_peer(
         expected: *expected,
         connections: app.blob_connection_pool().clone(),
         permit_pacing: PermitPacing::shared(),
+        rests: shared_holder_rests(),
+        busy_patience: if author_connected {
+            SWARM_BUSY_PATIENCE
+        } else {
+            BUSY_PATIENCE_BEFORE_AUTHOR
+        },
+        reservation: Arc::clone(reservation),
         stats: Mutex::default(),
         asked: Mutex::default(),
     });
@@ -1595,9 +1725,10 @@ async fn fetch_from_a_connected_peer(
 /// What every entry point does once its own resolution succeeded: takes `expected` from the
 /// blob store when it is complete here, else from the holders (`holder_account_id` and its
 /// devices, `uploader` first), then keeps it. Returns the custody kept and the account that
-/// served it, `None` when it was already here.
+/// served it, `None` when it was already here. `still_wanted` decides, under the physical-blob
+/// barrier just before the owner is committed, whether the file is kept at all.
 #[allow(clippy::too_many_arguments)]
-async fn fetch_and_keep(
+async fn fetch_and_keep<E: From<ScopedCiphertextFetchError>>(
     app: &Arc<HubApp>,
     endpoint: &IrohEndpoint,
     blobs: &FilesystemBlobStore,
@@ -1608,14 +1739,15 @@ async fn fetch_and_keep(
     holder_account_id: Option<AccountId>,
     uploader: impl FnOnce() -> Option<DeviceId>,
     wait_for_neighbour: bool,
-) -> Result<(PhysicalBlobOwnerKind, Option<AccountId>), ScopedCiphertextFetchError> {
+    still_wanted: impl Fn() -> Result<(), E>,
+) -> Result<(PhysicalBlobOwnerKind, Option<AccountId>), E> {
     // FT-08: the transfer holds the phone's background window, and a system expiry
     // drops it; the download stays due for its own resume path.
     let _transfer = app.begin_attachment_transfer();
     tokio::select! {
         biased;
         () = app.background_transfers().wait_paused() => {
-            Err(ScopedCiphertextFetchError::Paused)
+            Err(ScopedCiphertextFetchError::Paused.into())
         }
         result = fetch_and_keep_inner(
             app,
@@ -1628,12 +1760,13 @@ async fn fetch_and_keep(
             holder_account_id,
             uploader,
             wait_for_neighbour,
+            still_wanted,
         ) => result,
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn fetch_and_keep_inner(
+async fn fetch_and_keep_inner<E: From<ScopedCiphertextFetchError>>(
     app: &Arc<HubApp>,
     endpoint: &IrohEndpoint,
     blobs: &FilesystemBlobStore,
@@ -1644,7 +1777,8 @@ async fn fetch_and_keep_inner(
     holder_account_id: Option<AccountId>,
     uploader: impl FnOnce() -> Option<DeviceId>,
     wait_for_neighbour: bool,
-) -> Result<(PhysicalBlobOwnerKind, Option<AccountId>), ScopedCiphertextFetchError> {
+    still_wanted: impl Fn() -> Result<(), E>,
+) -> Result<(PhysicalBlobOwnerKind, Option<AccountId>), E> {
     let custody = fetched_custody(app, expected.content_id, holder_account_id);
     let cache = matches!(
         &custody.kind,
@@ -1652,15 +1786,22 @@ async fn fetch_and_keep_inner(
     );
     let key = PhysicalBlobKey::from_bytes(*expected.ciphertext_blob_hash.as_bytes());
     let prepared = prepare_within_deadline(blobs, expected).await?;
-    let reservation = crate::run_store_work(|| match &prepared {
+    let reservation = Arc::new(match &prepared {
         SpaceBlobFetchPreparation::Local(_) => app
             .store()
             .reserve_present_blob(key, expected.ciphertext_bytes),
         SpaceBlobFetchPreparation::Remote(_) => {
-            app.store()
-                .reserve_blob_download(key, expected.ciphertext_bytes, cache)
+            // A download that goes on charges the disk only for what is still to come.
+            let held = blobs
+                .resume_space_blob(expected.ciphertext_blob_hash, expected.ciphertext_bytes)
+                .await;
+            crate::run_store_work(|| {
+                app.store()
+                    .reserve_blob_download(key, expected.ciphertext_bytes, held, cache)
+            })
+            .map_err(ScopedCiphertextFetchError::from)?
         }
-    })?;
+    });
     let (verified, provider_account_id) = match prepared {
         SpaceBlobFetchPreparation::Local(verified) => (verified, None),
         SpaceBlobFetchPreparation::Remote(_) => {
@@ -1675,6 +1816,7 @@ async fn fetch_and_keep_inner(
                 holder_account_id,
                 uploader(),
                 wait_for_neighbour,
+                &reservation,
             )
             .await?
         }
@@ -1689,6 +1831,7 @@ async fn fetch_and_keep_inner(
         expected.ciphertext_bytes,
         &verified,
         &reservation,
+        still_wanted,
     )
     .await?;
     Ok((kind, provider_account_id))
@@ -1809,6 +1952,12 @@ struct HolderSwarm {
     /// When each holder session may answer its next permit request (P7 5.3),
     /// the one pacer every fetch shares.
     permit_pacing: &'static PermitPacing,
+    /// The busy holders' rests, the one book every fetch shares.
+    rests: &'static HolderRests<(AccountId, DeviceId)>,
+    /// How long this swarm goes on while its holders only answer busy.
+    busy_patience: Duration,
+    /// What the download still reserves on disk, less each range it stored.
+    reservation: Arc<BlobDownloadReservation>,
     /// What its delivered spans took (#213).
     stats: Mutex<SwarmStats>,
     /// The holders an attempt was actually spawned for, so a later attempt
@@ -1850,6 +1999,12 @@ impl PermitPacing {
     async fn wait(&self, key: (AccountId, DeviceId)) {
         tokio::time::sleep_until(self.schedule(key)).await;
     }
+}
+
+/// The rests of the holders that answered busy, which every fetch in the process shares.
+fn shared_holder_rests() -> &'static HolderRests<(AccountId, DeviceId)> {
+    static SHARED: OnceLock<HolderRests<(AccountId, DeviceId)>> = OnceLock::new();
+    SHARED.get_or_init(HolderRests::default)
 }
 
 /// What one swarm's delivered ranges took, for [`crate::AttachmentTransferStats`].
@@ -2096,6 +2251,7 @@ impl SwarmSource for HolderSwarm {
                 .await
                 .map_err(|error| HolderFailure::Transfer(error.into()))?;
             let took = get_started.elapsed();
+            self.reservation.note_written(planned.bytes);
             self.note_range(holder, &connection, started.elapsed());
             Ok(SpanDelivered {
                 bytes: planned.bytes,
@@ -2110,8 +2266,36 @@ impl SwarmSource for HolderSwarm {
             failure,
             HolderFailure::Refused(ScopedAttachmentPermitRequestError::Refused(
                 RoomScopedAttachmentPermitRefusal::BUSY
+            )) | HolderFailure::Transfer(ScopedAttachmentTransferError::Blob(
+                BlobStoreError::SpaceBlobFetchInterrupted(BlobFetchInterruption::Busy)
             ))
         )
+    }
+
+    fn resting_until(
+        &self,
+        holder: ScopedAttachmentProvider,
+        now: tokio::time::Instant,
+    ) -> Option<tokio::time::Instant> {
+        self.rests
+            .until((holder.account_id(), holder.device_id()), now)
+    }
+
+    fn note_busy(&self, holder: ScopedAttachmentProvider, now: tokio::time::Instant) {
+        self.rests.note_busy(
+            (holder.account_id(), holder.device_id()),
+            now,
+            random_draw(),
+        );
+    }
+
+    fn note_served(&self, holder: ScopedAttachmentProvider) {
+        self.rests
+            .note_served((holder.account_id(), holder.device_id()));
+    }
+
+    fn busy_patience(&self) -> Duration {
+        self.busy_patience
     }
 
     fn waits_for_local_slot(failure: &HolderFailure) -> bool {
@@ -2121,11 +2305,11 @@ impl SwarmSource for HolderSwarm {
         )
     }
 
-    fn rate_limited(failure: &HolderFailure) -> bool {
+    fn cut(failure: &HolderFailure) -> bool {
         matches!(
             failure,
             HolderFailure::Transfer(ScopedAttachmentTransferError::Blob(
-                BlobStoreError::SpaceBlobFetchInterrupted(_)
+                BlobStoreError::SpaceBlobFetchInterrupted(BlobFetchInterruption::Broken)
             ))
         )
     }
@@ -2135,7 +2319,7 @@ impl SwarmSource for HolderSwarm {
             failure,
             HolderFailure::Transfer(ScopedAttachmentTransferError::Blob(
                 BlobStoreError::SpaceBlobFetchIdleTimeout
-                    | BlobStoreError::SpaceBlobFetchInterrupted(_)
+                    | BlobStoreError::SpaceBlobFetchInterrupted(BlobFetchInterruption::Broken)
             ))
         )
     }
@@ -2203,7 +2387,7 @@ fn fetched_custody(
 /// identical machinery either way; `owner` is what [`fetched_custody`]
 /// chose.
 #[allow(clippy::too_many_arguments)]
-async fn install_scoped_attachment_custody(
+async fn install_scoped_attachment_custody<E: From<ScopedCiphertextFetchError>>(
     app: &Arc<HubApp>,
     blobs: &FilesystemBlobStore,
     content_id: ContentId,
@@ -2211,8 +2395,9 @@ async fn install_scoped_attachment_custody(
     ciphertext_blob_hash: CiphertextBlobHash,
     ciphertext_bytes: u64,
     verified: &VerifiedSpaceBlobDownload,
-    reservation: &hub_store::BlobDownloadReservation,
-) -> Result<(), ScopedCiphertextFetchError> {
+    reservation: &BlobDownloadReservation,
+    still_wanted: impl Fn() -> Result<(), E>,
+) -> Result<(), E> {
     // Cancelled part way, this is a crash before the owner commit: at most an
     // orphan pin, which the collection's generic sweep reclaims.
     within(
@@ -2227,14 +2412,15 @@ async fn install_scoped_attachment_custody(
             ciphertext_bytes,
             verified,
             reservation,
+            still_wanted,
         ),
-        ScopedCiphertextFetchError::Stalled,
+        |phase| ScopedCiphertextFetchError::Stalled(phase).into(),
     )
     .await
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn install_custody(
+async fn install_custody<E: From<ScopedCiphertextFetchError>>(
     app: &Arc<HubApp>,
     blobs: &FilesystemBlobStore,
     content_id: ContentId,
@@ -2242,8 +2428,9 @@ async fn install_custody(
     ciphertext_blob_hash: CiphertextBlobHash,
     ciphertext_bytes: u64,
     verified: &VerifiedSpaceBlobDownload,
-    reservation: &hub_store::BlobDownloadReservation,
-) -> Result<(), ScopedCiphertextFetchError> {
+    reservation: &BlobDownloadReservation,
+    still_wanted: impl Fn() -> Result<(), E>,
+) -> Result<(), E> {
     let pin = ScopedAttachmentPin {
         content_id,
         hash: ciphertext_blob_hash,
@@ -2258,27 +2445,33 @@ async fn install_custody(
     let blob_operation = app.acquire_physical_blob_operation().await;
     // E1/G-08: durability and the journal record belong to persist, not the
     // plan that found the copy complete.
-    blobs.finish_verified_space_blob(verified).await?;
+    blobs
+        .finish_verified_space_blob(verified)
+        .await
+        .map_err(ScopedCiphertextFetchError::from)?;
     let pin_install = blobs
         .install_verified_scoped_attachment_pin(verified, pin)
-        .await?;
+        .await
+        .map_err(ScopedCiphertextFetchError::from)?;
     #[cfg(test)]
     crate::custody_hook::run(app, key, ciphertext_bytes);
     let now_ms = system_now_ms()?;
-    // Store work (R-DESK-1): the owner commit writes, never inline on a worker.
-    if let Err(error) = crate::run_store_work(|| {
-        app.store().physical_blobs().add_owner_reserved(
-            key,
-            ciphertext_bytes,
-            owner,
-            now_ms,
-            reservation,
-        )
-    }) {
+    // Store work (R-DESK-1): the check reads and the owner commit writes, never inline on a
+    // worker. The barrier is held from the check to the commit, so a file deleted meanwhile is
+    // released only once its owner is there to go.
+    let kept: Result<(), E> = crate::run_store_work(|| {
+        still_wanted()?;
+        app.store()
+            .physical_blobs()
+            .add_owner_reserved(key, ciphertext_bytes, owner, now_ms, reservation)
+            .map_err(ScopedCiphertextFetchError::from)?;
+        Ok(())
+    });
+    if kept.is_err() {
         if pin_install == SpaceAttachmentPinInstall::Inserted {
             let _ = blobs.remove_scoped_attachment_pin_if_hash(pin).await;
         }
-        return Err(error.into());
+        return kept;
     }
     drop(blob_operation);
     crate::content_resource_policy::note_copy_arrived(app, ciphertext_bytes);
@@ -2407,10 +2600,44 @@ mod tests {
             &pool_full
         ));
         assert!(!<HolderSwarm as SwarmSource>::busy(&pool_full));
-        assert!(!<HolderSwarm as SwarmSource>::rate_limited(&pool_full));
+        assert!(!<HolderSwarm as SwarmSource>::cut(&pool_full));
         assert!(!<HolderSwarm as SwarmSource>::busy(
             &HolderFailure::Transfer(ScopedAttachmentTransferError::Connect)
         ));
+    }
+
+    /// A holder over a limit answers busy whether its permit book or its blob transfer says so,
+    /// and rests; a broken stream is cut; a refused transfer is neither, so it drops the holder.
+    #[test]
+    fn a_blob_level_busy_answer_rests_its_holder_like_a_busy_permit() {
+        let ended = |how| {
+            HolderFailure::Transfer(ScopedAttachmentTransferError::Blob(
+                BlobStoreError::SpaceBlobFetchInterrupted(how),
+            ))
+        };
+        let classes = |failure: &HolderFailure| {
+            (
+                <HolderSwarm as SwarmSource>::busy(failure),
+                <HolderSwarm as SwarmSource>::cut(failure),
+                <HolderSwarm as SwarmSource>::stalled(failure),
+            )
+        };
+        let permit = HolderFailure::Refused(ScopedAttachmentPermitRequestError::Refused(
+            RoomScopedAttachmentPermitRefusal::BUSY,
+        ));
+        assert_eq!(classes(&permit), (true, false, false));
+        assert_eq!(
+            classes(&ended(BlobFetchInterruption::Busy)),
+            (true, false, false)
+        );
+        assert_eq!(
+            classes(&ended(BlobFetchInterruption::Broken)),
+            (false, true, true)
+        );
+        assert_eq!(
+            classes(&ended(BlobFetchInterruption::Refused)),
+            (false, false, false)
+        );
     }
 
     /// P7 5.3: the pacer is shared by every fetch, so a second fetch cannot
@@ -2576,7 +2803,7 @@ mod tests {
         };
         drop(staged);
         let key = PhysicalBlobKey::from_bytes(*hash.as_bytes());
-        let reservation = app.store().reserve_present_blob(key, bytes).unwrap();
+        let reservation = app.store().reserve_present_blob(key, bytes);
         let later = hub_core::time::unix_now_ms().unwrap() + 3_600_000;
         let (_hook, ran) = crate::custody_hook::reconciliation_admits_at(later);
 
@@ -2591,6 +2818,7 @@ mod tests {
             bytes,
             &verified,
             &reservation,
+            || Ok::<(), ScopedCiphertextFetchError>(()),
         )
         .await
         .expect("the copy is kept");

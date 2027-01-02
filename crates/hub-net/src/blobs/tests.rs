@@ -979,6 +979,46 @@ async fn a_cancelled_download_discards_its_partial_and_never_a_complete_blob() {
     source.shutdown().await.unwrap();
 }
 
+/// The bytes a download that goes on may count on: the verified ones of a partial, kept from
+/// collection by a renewed lease; none of a blob nothing is stored of, which records no lease,
+/// nor of one whose stored bytes went unchecked.
+#[tokio::test]
+async fn a_resumed_download_counts_only_on_verified_bytes_it_keeps() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("payload");
+    std::fs::write(&path, vec![23; 128 * 1024]).unwrap();
+    let source = FilesystemBlobStore::load(directory.path().join("source"))
+        .await
+        .unwrap();
+    let stored = source
+        .import_pinned_ciphertext(&path, ContentId::from_bytes([236; 32]))
+        .await
+        .unwrap();
+    let (hash, bytes) = (stored.hash, stored.ciphertext_size);
+    let store = FilesystemBlobStore::load(directory.path().join("partial"))
+        .await
+        .unwrap();
+    assert_eq!(store.resume_space_blob(hash, bytes).await, 0);
+    assert!(store.download_lease(hash).await.unwrap().is_none());
+
+    store
+        .import_partial_for_test(&source, hash, bytes)
+        .await
+        .unwrap();
+    store.expire_download_for_test(hash).await.unwrap();
+    assert_eq!(store.resume_space_blob(hash, bytes).await, 16 * 1024);
+    assert!(store.download_lease(hash).await.unwrap().unwrap().1 > 0);
+    assert!(matches!(
+        store.collect_exact_unpinned_ciphertext(hash).await,
+        Err(BlobStoreError::GcContentInUse)
+    ));
+
+    store.pin_journal.mark_unverified(hash);
+    assert_eq!(store.resume_space_blob(hash, bytes).await, 0);
+    store.shutdown().await.unwrap();
+    source.shutdown().await.unwrap();
+}
+
 /// #213: the ranges of one download share the lease the first recorded rather than each writing
 /// it again; a lease that ended, or one for fewer bytes, is still recorded afresh.
 #[tokio::test]

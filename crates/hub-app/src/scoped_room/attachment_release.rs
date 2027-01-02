@@ -27,14 +27,14 @@ use std::time::{Duration, Instant};
 
 use hub_core::{
     channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
-    ids::RoomId,
+    ids::{RoomChannelId, RoomId, RoomOperationId},
 };
 use hub_store::{
     MAX_PHYSICAL_BLOB_OWNERS, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind,
     PhysicalBlobOwnerRemoval, RoomScopedIndexDelta, RoomScopedIndexTable as Table,
 };
 
-use super::{ScopedRoomError, derived, index};
+use super::{ScopedRoomError, ScopedRoomUseCases, derived, governance, index};
 use crate::HubApp;
 
 /// The release rows one room transaction reads.
@@ -79,6 +79,29 @@ impl Releases {
     #[cfg(test)]
     pub(crate) fn pending_rooms_for_test(&self) -> BTreeSet<RoomId> {
         self.pending().rooms.clone()
+    }
+}
+
+impl ScopedRoomUseCases {
+    /// Whether a message of `channel_id` this account is shown now references the attachment
+    /// `origin_operation_id`: what keeps its file here when another message of it is deleted.
+    /// False once this account no longer reads the channel.
+    pub(crate) fn attachment_still_shown(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        origin_operation_id: RoomOperationId,
+    ) -> Result<bool, ScopedRoomError> {
+        let account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        self.channel_has_attachment_reference_visible_to(
+            &state,
+            room_id,
+            channel_id,
+            origin_operation_id,
+            account_id,
+            None,
+        )
     }
 }
 

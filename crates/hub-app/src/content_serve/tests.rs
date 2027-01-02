@@ -1917,6 +1917,46 @@ async fn a_copy_is_throttled_to_the_upload_rate_and_zero_stops_it() {
     admission.release(&fixture.app).await;
 }
 
+/// Serving a copy asks the contribution settings for every written piece and reads none of them
+/// from the store; a pause still stops the very next piece.
+#[tokio::test(start_paused = true)]
+async fn a_served_copys_pieces_read_the_settings_from_memory() {
+    let fixture = setup_scoped_attachment_fixture().await;
+    change_policy(&fixture, |policy| {
+        policy.max_upload_bytes_per_second = 1_024 * 1_024;
+    });
+    let settings = fixture.app.store().content_resource_policy();
+    let reads = settings.disk_reads();
+    let pacer = Arc::new(BandwidthPacer::new());
+    let piece = || {
+        throttle(
+            &fixture.app,
+            allowed_signals(),
+            Arc::new(AtomicU16::new(1)),
+            Some(policy_request()),
+            16 * 1_024,
+            Arc::clone(&pacer),
+            None,
+        )
+    };
+    for _ in 0..64 {
+        assert_eq!(piece().await, Ok(()));
+    }
+    change_policy(&fixture, |policy| policy.paused = true);
+    assert_eq!(piece().await, Err(AbortReason::RateLimited));
+    change_policy(&fixture, |policy| {
+        policy.paused = false;
+        policy.max_upload_bytes_per_second = 1_024;
+    });
+    let started = Instant::now();
+    assert_eq!(piece().await, Ok(()));
+    assert!(
+        started.elapsed() >= Duration::from_secs(16),
+        "the new rate paces the next piece"
+    );
+    assert_eq!(settings.disk_reads(), reads);
+}
+
 // The Space branch alone, for the scoped fixtures, which have no DM context.
 async fn admit_get(
     app: &Arc<HubApp>,

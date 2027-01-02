@@ -810,6 +810,30 @@ impl FilesystemBlobStore {
         Ok(local.local_bytes())
     }
 
+    /// How many verified bytes of a partial `hash` a download of `expected_bytes` may count on
+    /// finding here while it runs: its resume lease is renewed first, so no collection takes
+    /// them meanwhile. 0 when none can be relied on: nothing is stored, the stored bytes are
+    /// condemned or unchecked, or the store could not say.
+    pub async fn resume_space_blob(&self, hash: CiphertextBlobHash, expected_bytes: u64) -> u64 {
+        let _operation = self.operations.read().await;
+        let held: Result<u64, BlobStoreError> = async {
+            self.refuse_condemned(hash).await?;
+            if self.space_blob_local_bytes(hash).await? == 0 {
+                return Ok(0);
+            }
+            self.begin_download(hash, expected_bytes).await?;
+            self.space_blob_local_bytes(hash).await
+        }
+        .await;
+        held.unwrap_or_else(|error| {
+            tracing::debug!(
+                ?error,
+                "a partial download's progress could not be relied on"
+            );
+            0
+        })
+    }
+
     /// What a Space file fetch the person cancelled leaves of `hash`: a
     /// partial ciphertext's resume lease ends now, and the partial itself is
     /// collected at once unless a pin names its hash or a transfer still uses

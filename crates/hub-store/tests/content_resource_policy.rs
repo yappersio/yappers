@@ -216,3 +216,27 @@ fn policy_rejects_values_above_content_quotas() {
     }
     assert_eq!(store.content_resource_policy().get().unwrap().revision, 0);
 }
+
+/// The settings are read from the disk once; a save is in memory the moment it returns, and a
+/// refused save changes nothing there.
+#[test]
+fn the_settings_are_served_from_memory_and_follow_each_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(store.content_resource_policy().cached(), None);
+    let default = store.content_resource_policy().get().unwrap();
+    assert_eq!(store.content_resource_policy().cached(), Some(default));
+
+    let mut policy = enabled_policy();
+    let first = store.content_resource_policy().replace(0, policy).unwrap();
+    assert_eq!(store.content_resource_policy().cached(), Some(first));
+    policy.paused = true;
+    assert!(store.content_resource_policy().replace(0, policy).is_err());
+    assert_eq!(store.content_resource_policy().cached(), Some(first));
+    let paused = store
+        .content_resource_policy()
+        .replace(first.revision, policy)
+        .unwrap();
+    assert_eq!(store.content_resource_policy().cached(), Some(paused));
+    assert_eq!(store.content_resource_policy().get().unwrap(), paused);
+}

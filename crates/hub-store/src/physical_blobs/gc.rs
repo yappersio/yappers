@@ -8,8 +8,7 @@ use super::{
     ELIGIBLE, GC_CLAIMS, LEASES, OWNERS, RECORDS,
     codec::{
         claim_key, decode_claim, decode_lease, decode_lease_key, decode_owner, decode_owner_key,
-        decode_record, decode_record_key, encode_claim, encode_record, lease_key,
-        validate_expected_tags,
+        decode_record, decode_record_key, encode_claim, encode_record, validate_expected_tags,
     },
     model::{
         MAX_PHYSICAL_BLOB_CLAIMS_PAGE, MAX_PHYSICAL_BLOB_GC_CANDIDATES,
@@ -18,8 +17,9 @@ use super::{
         PhysicalBlobTag,
     },
     transaction::{
-        active_lease_count, all_lease_tokens, decode_eligible_key, eligible_key, grace_after,
-        next_revision, owner_count, put_record_row, read_record, remove_record_row,
+        active_lease_count_in_write, blob_leases_in_write, decode_eligible_key, eligible_key,
+        ensure_lease_index_in_write, expired_leases_in_write, grace_after, next_revision,
+        owner_count, put_record_row, read_record, remove_lease_row, remove_record_row,
         validate_binding, validate_record, validate_time,
     },
 };
@@ -205,29 +205,21 @@ pub(crate) fn plan_expired_leases_in_write(
     skip_settle: Option<PhysicalBlobKey>,
 ) -> Result<ExpiredLeasePrunePlan, PhysicalBlobStoreError> {
     validate_time(now)?;
-    // BE-02: a lease's claim and owners are read per blob, never every claim or owner row.
+    // BE-02: only the expired leases are read, and the claim, owners and leases of their blobs.
     let claims = write.open_table(GC_CLAIMS)?;
-    let leases = write.open_table(LEASES)?;
     let mut expired_tokens = Vec::new();
     let mut expired_keys = BTreeSet::new();
-    let mut active_keys = BTreeSet::new();
-    for row in leases.iter()? {
-        let (key, value) = row?;
-        let token = decode_lease_key(key.value())?;
-        let lease = decode_lease(token, value.value())?;
-        if lease.expires_at_ms > lease_now {
-            active_keys.insert(lease.key);
-        } else if claims
+    for lease in expired_leases_in_write(write, lease_now)? {
+        if claims
             .get(claim_key(lease.key).as_slice())?
             .map(|claim| decode_claim(lease.key, claim.value()))
             .transpose()?
             .is_none()
         {
-            expired_tokens.push(token);
+            expired_tokens.push(lease.token);
             expired_keys.insert(lease.key);
         }
     }
-    drop(leases);
     drop(claims);
     if expired_tokens.is_empty() {
         return Ok(ExpiredLeasePrunePlan {
@@ -240,7 +232,9 @@ pub(crate) fn plan_expired_leases_in_write(
     let records = write.open_table(RECORDS)?;
     let mut updates = Vec::new();
     for key in expired_keys {
-        if Some(key) == skip_settle || active_keys.contains(&key) || owner_count(&owners, key)? != 0
+        if Some(key) == skip_settle
+            || owner_count(&owners, key)? != 0
+            || active_lease_count_in_write(write, key, lease_now)? != 0
         {
             continue;
         }
@@ -272,11 +266,9 @@ pub(crate) fn apply_expired_lease_prune_in_write(
     write: &redb::WriteTransaction,
     plan: ExpiredLeasePrunePlan,
 ) -> Result<(), PhysicalBlobStoreError> {
-    let mut leases = write.open_table(LEASES)?;
     for token in plan.tokens {
-        leases.remove(lease_key(token).as_slice())?;
+        remove_lease_row(write, token)?;
     }
-    drop(leases);
     for (key, eligible_after_ms, value) in plan.records {
         put_record_row(write, key, eligible_after_ms, &value)?;
     }
@@ -344,11 +336,9 @@ pub(crate) fn claim_in_write(
         return Err(PhysicalBlobStoreError::TagConflict);
     }
     let owners = write.open_table(OWNERS)?;
-    let leases = write.open_table(LEASES)?;
-    if owner_count(&owners, key)? != 0 || active_lease_count(&leases, key, lease_now)? != 0 {
+    if owner_count(&owners, key)? != 0 || active_lease_count_in_write(write, key, lease_now)? != 0 {
         return Err(PhysicalBlobStoreError::GcNotEligible);
     };
-    drop(leases);
     drop(owners);
     drop(claims);
     let claim = PhysicalBlobGcClaim {
@@ -426,23 +416,19 @@ pub(crate) fn complete_claim_in_write(
     let records = write.open_table(RECORDS)?;
     let record = read_record(&records, key)?.ok_or(PhysicalBlobStoreError::ClaimMismatch)?;
     let owners = write.open_table(OWNERS)?;
-    let leases = write.open_table(LEASES)?;
+    let leases = blob_leases_in_write(write, key)?;
     if record.revision != claim.record_revision
         || record.exact_bytes != claim.exact_bytes
         || record.eligible_after_ms.is_none_or(|at| at > now)
         || owner_count(&owners, key)? != 0
-        || active_lease_count(&leases, key, lease_now)? != 0
+        || leases.iter().any(|lease| lease.expires_at_ms > lease_now)
     {
         return Err(PhysicalBlobStoreError::ClaimMismatch);
     };
-    let tokens = all_lease_tokens(&leases, key)?;
-    drop(leases);
     drop(owners);
     drop(records);
-    for token in tokens {
-        write
-            .open_table(LEASES)?
-            .remove(lease_key(token).as_slice())?;
+    for lease in leases {
+        remove_lease_row(write, lease.token)?;
     }
     remove_record_row(write, key)?;
     write
@@ -526,6 +512,7 @@ pub(crate) fn recover_process_leases_in_write(
         leases.remove(row.as_slice())?;
     }
     drop(leases);
+    ensure_lease_index_in_write(write)?;
     for record in updates {
         let value = encode_record(&record)?;
         put_record_row(write, record.key, record.eligible_after_ms, &value)?;

@@ -908,12 +908,14 @@ fn download_reservations_admit_before_get_and_commit_without_double_charge() {
     store.set_storage_budget(StorageBudget::FreeSpace(reserve + 100));
     let first_key = PhysicalBlobKey::from_bytes([211; 32]);
     let second_key = PhysicalBlobKey::from_bytes([212; 32]);
-    let first = store.reserve_blob_download(first_key, 60, true).unwrap();
+    let first = store.reserve_blob_download(first_key, 60, 0, true).unwrap();
     assert!(matches!(
-        store.reserve_blob_download(second_key, 60, true),
+        store.reserve_blob_download(second_key, 60, 0, true),
         Err(PhysicalBlobStoreError::StorageFull)
     ));
-    let second = store.reserve_blob_download(second_key, 40, true).unwrap();
+    let second = store
+        .reserve_blob_download(second_key, 40, 0, true)
+        .unwrap();
     // Both GETs have now written their admitted bytes. Commit at the reserve.
     store.set_storage_budget(StorageBudget::FreeSpace(reserve));
     store
@@ -929,10 +931,84 @@ fn download_reservations_admit_before_get_and_commit_without_double_charge() {
     drop(second);
     assert_eq!(*store.store_health.download_reserved.lock().unwrap(), 0);
     store.set_storage_budget(StorageBudget::FreeSpace(0));
-    let own = store.reserve_blob_download(first_key, 50, false).unwrap();
+    let own = store
+        .reserve_blob_download(first_key, 50, 0, false)
+        .unwrap();
     drop(own);
     store.set_storage_budget(StorageBudget::FreeSpace(reserve + 50));
-    let aborted = store.reserve_blob_download(first_key, 50, true).unwrap();
+    let aborted = store.reserve_blob_download(first_key, 50, 0, true).unwrap();
     drop(aborted);
-    assert!(store.reserve_blob_download(second_key, 50, true).is_ok());
+    assert!(store.reserve_blob_download(second_key, 50, 0, true).is_ok());
+}
+
+/// A download that goes on reserves the missing bytes and a margin, so a nearly complete file
+/// needs no room for all of itself; each download gives back what it wrote, so several at once
+/// are not charged for bytes the free space already shows. The reserve holds throughout.
+#[test]
+fn a_resumed_download_reserves_only_what_it_still_writes() {
+    const MIB: u64 = 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let free = |bytes: u64| {
+        store.set_storage_budget(StorageBudget::FreeSpace(
+            CONTENT_STORAGE_FREE_RESERVE_BYTES + bytes,
+        ));
+    };
+    let reserved = || *store.store_health.download_reserved.lock().unwrap();
+    let first_key = PhysicalBlobKey::from_bytes([221; 32]);
+    let second_key = PhysicalBlobKey::from_bytes([222; 32]);
+    let file = 1024 * MIB;
+    let margin = file / 256 + RESUMED_DOWNLOAD_MARGIN_BYTES;
+
+    // 896 of 1024 MiB stored: 128 MiB and the margin are enough, one byte less is not.
+    free(128 * MIB + margin - 1);
+    assert!(matches!(
+        store.reserve_blob_download(first_key, file, 896 * MIB, true),
+        Err(PhysicalBlobStoreError::StorageFull)
+    ));
+    free(128 * MIB + margin);
+    assert!(
+        matches!(
+            store.reserve_blob_download(first_key, file, 0, true),
+            Err(PhysicalBlobStoreError::StorageFull)
+        ),
+        "without verified progress the whole file is reserved"
+    );
+    let first = store
+        .reserve_blob_download(first_key, file, 896 * MIB, true)
+        .unwrap();
+    assert_eq!(reserved(), 128 * MIB + margin);
+    assert!(
+        store
+            .reserve_blob_download(second_key, MIB, 0, true)
+            .is_err()
+    );
+
+    // The first writes 100 MiB, and 64 MiB come free: only what neither wrote is taken.
+    first.note_written(100 * MIB);
+    free(28 * MIB + margin + 64 * MIB);
+    assert_eq!(reserved(), 28 * MIB + margin);
+    assert!(
+        store
+            .reserve_blob_download(second_key, 64 * MIB + 1, 0, true)
+            .is_err()
+    );
+    let second = store
+        .reserve_blob_download(second_key, 64 * MIB, 0, true)
+        .unwrap();
+    second.note_written(u64::MAX);
+    assert_eq!(reserved(), 28 * MIB + margin);
+    drop(second);
+    drop(first);
+    assert_eq!(reserved(), 0);
+
+    // A small file never reserves more than itself, and without the volume's free space stored
+    // bytes prove nothing.
+    assert_eq!(download_growth(100, 99), 100);
+    store.set_storage_budget(StorageBudget::Fixed(file));
+    let blind = store
+        .reserve_blob_download(first_key, file, 896 * MIB, true)
+        .unwrap();
+    blind.note_written(file);
+    assert_eq!(reserved(), file);
 }

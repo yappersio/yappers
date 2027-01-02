@@ -113,21 +113,53 @@ pub(crate) struct StoreHealth {
     pub(crate) budget_scans: AtomicU64,
 }
 
+/// What a download that goes on from stored bytes reserves beyond the missing ones, besides
+/// one 256th of the file for its hash tree: room for allocation units and bookkeeping.
+const RESUMED_DOWNLOAD_MARGIN_BYTES: u64 = 1024 * 1024;
+
+/// What a download of `bytes` may still allocate with `held` verified bytes stored: everything
+/// without any, else the missing bytes and a margin, never more than everything.
+fn download_growth(bytes: u64, held: u64) -> u64 {
+    if held == 0 {
+        return bytes;
+    }
+    bytes
+        .saturating_sub(held)
+        .saturating_add(bytes / 256)
+        .saturating_add(RESUMED_DOWNLOAD_MARGIN_BYTES)
+        .min(bytes)
+}
+
 /// Process-owned disk admission, held through GET and owner commit. Dropping a
 /// cancelled or failed fetch releases its reservation without a blocking task.
 pub struct BlobDownloadReservation {
     reserved: Arc<Mutex<u64>>,
     key: PhysicalBlobKey,
     bytes: u64,
-    charged: u64,
+    /// What it still holds of `reserved`; changed only under that lock.
+    charged: AtomicU64,
+    /// Whether the admission reads the volume's free space, which stored bytes already lower.
+    measured: bool,
 }
 impl Drop for BlobDownloadReservation {
     fn drop(&mut self) {
         let mut held = self.reserved.lock().unwrap_or_else(PoisonError::into_inner);
-        *held = held.saturating_sub(self.charged);
+        *held = held.saturating_sub(self.charged.load(Ordering::Relaxed));
     }
 }
 impl BlobDownloadReservation {
+    /// `bytes` more of the download are stored: the free space says so now, so the other
+    /// downloads are not charged for them a second time.
+    pub fn note_written(&self, bytes: u64) {
+        if !self.measured {
+            return;
+        }
+        let mut held = self.reserved.lock().unwrap_or_else(PoisonError::into_inner);
+        let charged = self.charged.load(Ordering::Relaxed);
+        let written = bytes.min(charged);
+        self.charged.store(charged - written, Ordering::Relaxed);
+        *held = held.saturating_sub(written);
+    }
     pub(crate) fn covers(&self, store: &Store, key: PhysicalBlobKey, bytes: u64) -> bool {
         Arc::ptr_eq(&self.reserved, &store.store_health.download_reserved)
             && self.key == key
@@ -135,41 +167,32 @@ impl BlobDownloadReservation {
     }
 }
 impl Store {
-    /// Reserves a fetched copy's full allocation before any network GET. All
-    /// concurrent transfers using this store share the same admission counter.
-    /// Own content remains admitted below the reserve, as on ordinary owner writes.
+    /// Reserves what a fetched copy may still allocate before any network GET: all of
+    /// `bytes`, or what is missing beside the `held` verified bytes a download that goes on
+    /// finds stored ([`download_growth`]). All concurrent transfers using this store share the
+    /// same admission counter, each less what it wrote since
+    /// ([`BlobDownloadReservation::note_written`]). Without the volume's free space to read,
+    /// stored bytes prove nothing and all of `bytes` stays reserved. Own content remains
+    /// admitted below the reserve, as on ordinary owner writes.
     pub fn reserve_blob_download(
         &self,
         key: PhysicalBlobKey,
         bytes: u64,
+        held: u64,
         cache: bool,
     ) -> Result<BlobDownloadReservation, PhysicalBlobStoreError> {
-        self.reserve_blob_bytes(key, bytes, bytes, cache)
-    }
-    /// A complete blob already occupies disk; only its owner commit remains.
-    pub fn reserve_present_blob(
-        &self,
-        key: PhysicalBlobKey,
-        bytes: u64,
-    ) -> Result<BlobDownloadReservation, PhysicalBlobStoreError> {
-        self.reserve_blob_bytes(key, bytes, 0, false)
-    }
-    fn reserve_blob_bytes(
-        &self,
-        key: PhysicalBlobKey,
-        bytes: u64,
-        charged: u64,
-        cache: bool,
-    ) -> Result<BlobDownloadReservation, PhysicalBlobStoreError> {
-        let mut held = self
+        let mut reserved = self
             .store_health
             .download_reserved
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let total = held
+        let budget = self.storage_budget();
+        let measured = matches!(budget, StorageBudget::FreeSpace(_));
+        let charged = download_growth(bytes, if measured { held } else { 0 });
+        let total = reserved
             .checked_add(charged)
             .ok_or(PhysicalBlobStoreError::StorageFull)?;
-        let available = match self.storage_budget() {
+        let available = match budget {
             StorageBudget::FreeSpace(free) => {
                 free.saturating_sub(CONTENT_STORAGE_FREE_RESERVE_BYTES)
             }
@@ -186,13 +209,29 @@ impl Store {
         if cache && charged > 0 && total > available {
             return Err(PhysicalBlobStoreError::StorageFull);
         }
-        *held = total;
+        *reserved = total;
         Ok(BlobDownloadReservation {
             reserved: Arc::clone(&self.store_health.download_reserved),
             key,
             bytes,
-            charged,
+            charged: AtomicU64::new(charged),
+            measured,
         })
+    }
+    /// A complete blob already occupies disk; only its owner commit remains.
+    #[must_use]
+    pub fn reserve_present_blob(
+        &self,
+        key: PhysicalBlobKey,
+        bytes: u64,
+    ) -> BlobDownloadReservation {
+        BlobDownloadReservation {
+            reserved: Arc::clone(&self.store_health.download_reserved),
+            key,
+            bytes,
+            charged: AtomicU64::new(0),
+            measured: false,
+        }
     }
 }
 
@@ -259,7 +298,9 @@ const DEFERRED_AUDITS: &[StoreCheck] = &[
                 write.delete_table(schema::CONTENT_RESOURCE_POLICY)?;
                 write.open_table(schema::CONTENT_RESOURCE_POLICY)?;
                 Ok(())
-            })
+            })?;
+            store.content_resource_policy_cache.forget();
+            Ok(())
         }),
     },
     // R-STORE-3, R-STORE-7: the repair fixes every table derived from the message records in

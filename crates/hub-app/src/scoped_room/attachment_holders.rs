@@ -2,9 +2,10 @@
 //! an attachment's download, and will serve it, tells the peers of every
 //! session of the Space that read the attachment's channel: `ObjectHave`,
 //! frame 48, on the channel's topic, naming up to
-//! [`ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS`] content ids. Downloads that
-//! complete close together go out as one notice: the first starts a batch
-//! that leaves [`OBJECT_HAVE_BATCH_MS`] later.
+//! [`ROOM_SCOPED_SESSION_OBJECT_HAVE_OBJECTS`] content ids. The first one is
+//! told at once, so the members waiting for a neighbour's copy of a fresh file
+//! find it before they ask its uploader; the downloads that complete in the
+//! [`OBJECT_HAVE_BATCH_MS`] after a notice go out together as the next one.
 //!
 //! A receiver keeps, per session, the content ids its peer announced, for
 //! [`OBJECT_HAVE_EXPIRY_MS`] and at most [`HELD_PER_SESSION`] of them; the
@@ -33,7 +34,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -58,7 +59,7 @@ use super::{
     voice_presence::presence_now_ms,
 };
 
-/// How long completed downloads gather before their notice leaves.
+/// How long after a notice completed downloads gather for the next one.
 pub(super) const OBJECT_HAVE_BATCH_MS: u64 = 1_000;
 /// How long a receiver keeps an announced holder.
 pub(super) const OBJECT_HAVE_EXPIRY_MS: u64 = 5 * 60_000;
@@ -73,8 +74,6 @@ static NEXT_HOLDER_SESSION: AtomicU64 = AtomicU64::new(1);
 #[derive(Default)]
 pub(super) struct ScopedAttachmentHolders {
     state: Mutex<HolderBook>,
-    /// A batch of notices is waiting to leave.
-    batching: AtomicBool,
 }
 
 #[derive(Default)]
@@ -85,6 +84,9 @@ struct HolderBook {
     /// Per room and channel topic, the content ids this device's next notice
     /// names.
     outgoing: BTreeMap<(RoomId, RoomScopeId), BTreeSet<ContentId>>,
+    /// A notice left less than [`OBJECT_HAVE_BATCH_MS`] ago: a task sends the
+    /// next one when that time is over.
+    batching: bool,
 }
 
 /// One session as the holder book holds it, for sending.
@@ -180,11 +182,15 @@ impl ScopedAttachmentHolders {
     }
 
     /// Sends every waiting notice: to each session of its room whose peer
-    /// reads its channel.
-    fn flush(&self) {
-        self.batching.store(false, Ordering::Release);
+    /// reads its channel. With none waiting it ends the batch and answers
+    /// `false`.
+    fn flush(&self) -> bool {
         let sends: Vec<(WriterQueue, RoomScopedFrame)> = {
             let mut book = self.state();
+            if book.outgoing.is_empty() {
+                book.batching = false;
+                return false;
+            }
             let outgoing = std::mem::take(&mut book.outgoing);
             let mut sends = Vec::new();
             for ((room_id, topic), objects) in outgoing {
@@ -216,6 +222,7 @@ impl ScopedAttachmentHolders {
                 tracing::debug!(?error, "scoped object have: a notice did not encode");
             }
         }
+        true
     }
 }
 
@@ -423,8 +430,9 @@ fn sound_have_frames(
 impl ScopedRoomUseCases {
     /// P-ATTACHMENT-SWARM: this device now holds, and serves, the
     /// attachment `content_id` of `channel_id` in `room_id`; the peers of
-    /// the Space's sessions that read the channel hear of it in the next
-    /// batch (see `attachment_holders`' module doc). Best effort.
+    /// the Space's sessions that read the channel hear of it at once, or in
+    /// the next batch when a notice just left (see `attachment_holders`'
+    /// module doc). Best effort.
     pub(crate) fn announce_attachment_held(
         &self,
         room_id: RoomId,
@@ -435,23 +443,29 @@ impl ScopedRoomUseCases {
             return;
         };
         let holders = self.app.scoped_room_runtime.attachment_holders();
-        holders
-            .state()
-            .outgoing
-            .entry((room_id, topic))
-            .or_default()
-            .insert(content_id);
-        if holders.batching.swap(true, Ordering::AcqRel) {
-            return;
+        {
+            let mut book = holders.state();
+            book.outgoing
+                .entry((room_id, topic))
+                .or_default()
+                .insert(content_id);
+            if std::mem::replace(&mut book.batching, true) {
+                return;
+            }
         }
+        holders.flush();
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            holders.flush();
+            holders.state().batching = false;
             return;
         };
         let app = Arc::clone(&self.app);
         runtime.spawn(async move {
-            tokio::time::sleep(Duration::from_millis(OBJECT_HAVE_BATCH_MS)).await;
-            app.scoped_room_runtime.attachment_holders().flush();
+            loop {
+                tokio::time::sleep(Duration::from_millis(OBJECT_HAVE_BATCH_MS)).await;
+                if !app.scoped_room_runtime.attachment_holders().flush() {
+                    return;
+                }
+            }
         });
     }
 
@@ -526,6 +540,73 @@ mod tests {
 
     fn content(byte: u8) -> ContentId {
         ContentId::from_bytes([byte; 32])
+    }
+
+    /// The first device to hold a fresh file says so at once; what it completes
+    /// in the second after goes out as one notice, and after a quiet second the
+    /// next is told at once again.
+    #[tokio::test(start_paused = true)]
+    async fn the_first_copy_is_announced_at_once_and_later_ones_together() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let channel_id = RoomChannelId::from_bytes([2; 32]);
+        let topic = derive_room_scope_id(&authoring::channel_scope(room(), channel_id)).unwrap();
+        let queue = WriterQueue::new();
+        app.scoped_room_runtime
+            .attachment_holders()
+            .state()
+            .sessions
+            .entry(room())
+            .or_default()
+            .insert(
+                1,
+                HolderSession {
+                    peer: account(3),
+                    queue: queue.downgrade(),
+                    readers: gossip::GossipReaders::reading(account(3), topic),
+                },
+            );
+        let notices = || {
+            queue
+                .drain_queued_for_test()
+                .into_iter()
+                .filter(|frame| matches!(frame.kind, RoomScopedFrameKind::ObjectHave { .. }))
+                .collect::<Vec<_>>()
+        };
+        let notice = |objects: Vec<ContentId>| RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::ObjectHave {
+                topic,
+                objects: RoomScopedObjectHaves::new(objects).unwrap(),
+            },
+        };
+        let announce = |byte| {
+            app.scoped_rooms()
+                .announce_attachment_held(room(), channel_id, content(byte));
+        };
+        let pass = |millis| tokio::time::sleep(Duration::from_millis(millis));
+
+        announce(7);
+        assert_eq!(
+            notices(),
+            [notice(vec![content(7)])],
+            "no time passed before the first notice"
+        );
+        announce(8);
+        pass(500).await;
+        announce(9);
+        assert!(notices().is_empty(), "later news waits for its batch");
+        pass(501).await;
+        assert_eq!(notices(), [notice(vec![content(8), content(9)])]);
+
+        // A batch that left starts the next second; a quiet one ends it.
+        announce(10);
+        assert!(notices().is_empty());
+        pass(1_000).await;
+        assert_eq!(notices(), [notice(vec![content(10)])]);
+        pass(1_000).await;
+        announce(11);
+        assert_eq!(notices(), [notice(vec![content(11)])]);
     }
 
     /// A peer's announcement holds for its expiry and its session only, and

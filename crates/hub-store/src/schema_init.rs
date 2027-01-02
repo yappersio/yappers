@@ -22,7 +22,8 @@ pub const CURRENT_SCHEMA_VERSION: u64 = 1;
 /// fresh from. A build whose change touches a stored row's bytes (even an added optional field)
 /// or adds an index maintained from an existing table raises this to its own version, because
 /// every store decoder here requires an exact row layout: an older build would fail those rows
-/// and quarantine them. Only a new independent table keeps this value.
+/// and quarantine them. Only a new independent table keeps this value, or an index whose source
+/// rows every open empties, as the physical blob leases are: no build reads what another left.
 pub const MIN_READER_SCHEMA_VERSION: u64 = 1;
 
 /// Every schema version this build shipped, oldest first. Salvage reads these.
@@ -205,6 +206,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::PHYSICAL_BLOB_RECORDS)?;
     write.open_table(schema::PHYSICAL_BLOB_OWNERS)?;
     write.open_table(schema::PHYSICAL_BLOB_LEASES)?;
+    write.open_table(schema::PHYSICAL_BLOB_LEASE_BLOBS)?;
+    write.open_table(schema::PHYSICAL_BLOB_LEASE_EXPIRIES)?;
     write.open_table(schema::PHYSICAL_BLOB_GC_CLAIMS)?;
     write.open_table(schema::AUDIO_SESSIONS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;

@@ -19,6 +19,13 @@ pub(crate) const OWNERS: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("physical_blob_owners");
 pub(crate) const LEASES: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("physical_blob_leases");
+/// `blob || lease token` of every lease, empty values: the leases of one blob by prefix.
+/// Derived from [`LEASES`] with [`LEASE_EXPIRIES`] (`transaction::ensure_lease_index_in_write`).
+pub(crate) const LEASE_BLOBS: redb::TableDefinition<&[u8], &[u8]> =
+    redb::TableDefinition::new("physical_blob_lease_blobs");
+/// `expires at || lease token` of every lease, empty values: the expired leases by range.
+pub(crate) const LEASE_EXPIRIES: redb::TableDefinition<&[u8], &[u8]> =
+    redb::TableDefinition::new("physical_blob_lease_expiries");
 pub(crate) const GC_CLAIMS: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("physical_blob_gc_claims");
 /// BE-02: `eligible after || blob` of every record with a collection time, empty values.
