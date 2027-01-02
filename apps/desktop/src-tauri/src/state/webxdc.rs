@@ -931,7 +931,9 @@ impl DesktopState {
             summary: &summary,
             checkpoint,
         };
-        self.webxdc_author(&record, key, authoring).await?;
+        self.webxdc_author(&record, key, authoring)
+            .await
+            .map_err(AuthorError::into_state_error)?;
         if !record.is_lane() {
             self.yapp_send_owed_now(account, key).await;
         }
@@ -1459,9 +1461,9 @@ impl DesktopState {
             summary: "",
             checkpoint: false,
         };
-        Ok(self
-            .webxdc_author_channel_update(&record, authoring)
-            .await?)
+        self.webxdc_author_channel_update(&record, authoring)
+            .await
+            .map_err(AuthorError::into_state_error)
     }
 
     /// Webxdc S5: author one update of the channel app `create` starts, for the swarm probe.
@@ -1482,9 +1484,9 @@ impl DesktopState {
             summary: "",
             checkpoint: false,
         };
-        Ok(self
-            .webxdc_author_channel_update(&record, authoring)
-            .await?)
+        self.webxdc_author_channel_update(&record, authoring)
+            .await
+            .map_err(AuthorError::into_state_error)
     }
 
     /// Webxdc S5: materialize what reached the channel of the open channel instance

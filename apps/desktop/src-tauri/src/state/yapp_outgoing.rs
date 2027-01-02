@@ -157,10 +157,11 @@ impl From<DesktopStateError> for AuthorError {
     }
 }
 
-impl From<AuthorError> for DesktopStateError {
-    fn from(error: AuthorError) -> Self {
-        match error {
-            AuthorError::Paced { error, .. } | AuthorError::Failed(error) => error,
+impl AuthorError {
+    /// The refusal as a command answers it.
+    pub(super) fn into_state_error(self) -> DesktopStateError {
+        match self {
+            Self::Paced { error, .. } | Self::Failed(error) => error,
         }
     }
 }

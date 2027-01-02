@@ -1156,7 +1156,10 @@ mod tests {
         drop(store);
         let store = Store::open(Some(temp.path())).unwrap();
         let state = store.webxdc_state();
-        assert_eq!(state.owed_setups(key(), ACCOUNT).unwrap(), [setup.clone()]);
+        assert_eq!(
+            state.owed_setups(key(), ACCOUNT).unwrap(),
+            std::slice::from_ref(&setup)
+        );
         assert!(
             state
                 .settle_owed_setup(key(), ACCOUNT, &setup, &instance)
