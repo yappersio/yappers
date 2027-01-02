@@ -6,7 +6,10 @@
 // and "Show in chat" hands the message to the channel, which loads older pages until it is there.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useStore } from "zustand";
 
+import { listenForInvalidations } from "../../../bridge/stateEvents";
+import type { ScopedMessageAttachment } from "../../../bridge/scopedMessageDto";
 import { scopedSharedContent } from "../../../bridge/dmAttachmentsBridge";
 import { scopedExportAttachment } from "../../../bridge/scopedAttachmentsBridge";
 import { mobileAttachmentRuntime, viewMobileExport } from "../../../shared/platform/mobileAttachmentActions";
@@ -32,6 +35,7 @@ import {
 import {
   downloadScopedAttachment,
   saveScopedAttachment,
+  type ScopedAttachmentDownloadResult,
 } from "../../scopedSpaces/scopedAttachmentReceiveActions";
 import type { ScopedJumpOutcome } from "../../scopedSpaces/scopedSearchJump";
 import {
@@ -59,20 +63,35 @@ import {
 import type { SharedContentKind } from "./sharedContentModel";
 import { useShowInChat, type ShowResult } from "./useShowInChat";
 
-/** What a fetch the panel started stands at. */
-type Local = { kind: "downloading" } | { kind: "available" } | { kind: "failed"; code: string };
+/**
+ * What a fetch the panel started stands at. One that waits for a device that has the file says so
+ * only until the host is read again: from then on the row itself says how the file stands.
+ */
+type Local = { kind: "downloading" } | { kind: "available" } | { kind: "failed"; code: string }
+  | { kind: "waiting"; read: ScopedMessageAttachment };
 
 /** A departed owner drops only its exact request key, including retained Activity state. */
 export function completeScopedSharedDownload(
   held: ReadonlyMap<string, Local>,
   key: string,
-  result: { ok: true } | { ok: false; errorCode: string; cancelled?: true },
+  result: ScopedAttachmentDownloadResult,
   current: boolean,
+  read: ScopedMessageAttachment,
 ): ReadonlyMap<string, Local> {
   const next = new Map(held);
   if (!current || (!result.ok && result.cancelled === true)) next.delete(key);
-  else next.set(key, result.ok ? { kind: "available" } : { kind: "failed", code: result.errorCode });
+  else if (!result.ok) next.set(key, { kind: "failed", code: result.errorCode });
+  else next.set(key, result.waiting ? { kind: "waiting", read } : { kind: "available" });
   return next;
+}
+
+/** How a file of the panel stands: the channel's word on it, unless the panel's own fetch knows better. */
+export function scopedSharedFileState(attachment: ScopedMessageAttachment, held: Local | undefined): SharedFileState {
+  if (held?.kind === "available" || attachment.state === "available") return "available";
+  if (held?.kind === "downloading" || held?.kind === "failed") return held.kind;
+  if (held?.kind === "waiting" && held.read === attachment) return "waiting";
+  if (attachment.state === "not_downloaded") return "downloadable";
+  return attachment.state === "pending" || attachment.state === "waiting" ? "waiting" : "unavailable";
 }
 
 /** How a jump of the channel ended, in the panel's words (pure). */
@@ -145,6 +164,27 @@ export function ScopedSharedContent({
     if (before.content === content && before.signal !== signal) content.refreshNewest();
   }, [content, signal]);
 
+  // A waiting file arrives, or its wait ends, without a new message: the channel's change says so.
+  const waiting = useStore(content.store, ({ kinds }) => [...kinds.media.rows, ...kinds.files.rows].some(
+    (row) => row.kind === "file" && row.origin.attachment.state === "waiting"));
+  useEffect(() => {
+    if (!waiting) return undefined;
+    let live = true;
+    let stop: (() => void) | undefined;
+    void listenForInvalidations((event) => {
+      if (event.accountId !== null && event.accountId !== naming.localAccountId) return;
+      if (event.full || event.scopes.some((scope) => scope.kind === "spaceChannel"
+        && scope.spaceId === spaceId && scope.channelId === channelId)) content.refreshNewest();
+    }).then((unlisten) => {
+      if (live) stop = unlisten;
+      else unlisten();
+    }, () => undefined);
+    return () => {
+      live = false;
+      stop?.();
+    };
+  }, [waiting, content, spaceId, channelId, naming.localAccountId]);
+
   const time = useMemo(() => new Intl.DateTimeFormat(localeTag, { dateStyle: "medium" }), [localeTag]);
   const showInChat = useShowInChat();
   const openLink = useLinkOpener(naming.localAccountId);
@@ -194,9 +234,10 @@ export function ScopedSharedContent({
       row.origin.attachment.originOperationId, "manual", expected);
     running.current.delete(key);
     const current = source.actionTarget?.isCurrent() !== false;
-    setLocal((held) => completeScopedSharedDownload(held, key, result, current));
-    if (!current) return false;
-    return result.ok;
+    setLocal((held) => completeScopedSharedDownload(held, key, result, current, row.origin.attachment));
+    if (!current || !result.ok) return false;
+    if (result.waiting) content.refreshNewest();
+    return !result.waiting;
   }
   async function save(
     row: ScopedSharedFileRow,
@@ -352,18 +393,7 @@ function ScopedSharedFile({
   const text = messages.sharedContent;
   const [saving, setSaving] = useState(false);
   const attachment = row.origin.attachment;
-  const state: SharedFileState =
-    held?.kind === "downloading"
-      ? "downloading"
-      : held?.kind === "available" || attachment.state === "available"
-        ? "available"
-        : held?.kind === "failed"
-          ? "failed"
-          : attachment.state === "not_downloaded"
-            ? "downloadable"
-            : attachment.state === "pending" || attachment.state === "waiting"
-              ? "waiting"
-              : "unavailable";
+  const state = scopedSharedFileState(attachment, held);
   const stateLabels: Record<SharedFileState, string> = {
     available: text.onDevice,
     downloadable: text.notOnDevice,

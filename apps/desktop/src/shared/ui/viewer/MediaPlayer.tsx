@@ -32,6 +32,7 @@ import {
   volumeGlyph,
   type VolumeGlyph,
 } from "./mediaModel";
+import { onStopAttachmentPlayback } from "./attachmentPlayback";
 import { useFocusWhenIdle } from "./useFocusWhenIdle";
 import { isMobileRuntime } from "../../platform/mobileRuntime";
 import { setMobileLandscape } from "../../../mobile/nativeMetrics";
@@ -52,6 +53,8 @@ export interface MediaPlayerProps {
   focusOnMount?: boolean;
   /** Only set after the reader explicitly presses Play. */
   startPlaying?: boolean;
+  /** The media began to play, or paused or ended. */
+  onPlaying?(playing: boolean): void;
   onDismiss?(): void;
 }
 
@@ -103,11 +106,18 @@ const MEDIA_EVENTS = [
   "seeked",
 ] as const;
 
-/** The element's state as React state, re-read on the media events; a decode error is reported once. */
-export function useMediaSnapshot(media: RefObject<HTMLMediaElement | null>, onFailed: () => void): MediaSnapshot {
+/**
+ * The element's state as React state, re-read on the media events; a decode error is reported once.
+ * The media pauses when its view goes and when the app's attachments must fall silent.
+ */
+export function useMediaSnapshot(
+  media: RefObject<HTMLMediaElement | null>, onFailed: () => void, onPlaying?: (playing: boolean) => void,
+): MediaSnapshot {
   const [snapshot, setSnapshot] = useState<MediaSnapshot>(INITIAL);
   const failed = useRef(onFailed);
   failed.current = onFailed;
+  const playingNow = useRef(onPlaying);
+  playingNow.current = onPlaying;
   useEffect(() => {
     const element = media.current;
     if (element === null) return undefined;
@@ -122,11 +132,19 @@ export function useMediaSnapshot(media: RefObject<HTMLMediaElement | null>, onFa
       session.muted = element.muted;
     };
     const fail = () => failed.current();
+    const played = () => playingNow.current?.(true);
+    const paused = () => playingNow.current?.(false);
+    const stopFollowing = onStopAttachmentPlayback(() => element.pause());
     for (const name of MEDIA_EVENTS) element.addEventListener(name, sync);
     element.addEventListener("volumechange", remember);
     element.addEventListener("error", fail);
+    element.addEventListener("play", played);
+    element.addEventListener("pause", paused);
     sync();
     return () => {
+      stopFollowing();
+      element.removeEventListener("play", played);
+      element.removeEventListener("pause", paused);
       element.pause();
       for (const name of MEDIA_EVENTS) element.removeEventListener(name, sync);
       element.removeEventListener("volumechange", remember);
@@ -143,12 +161,12 @@ const VOLUME_ICONS: Readonly<Record<VolumeGlyph, ReactElement>> = {
 };
 
 export function MediaPlayer({ kind, url, fileName, onFailed, filled, onFill, focusOnMount = true,
-  startPlaying = false, onDismiss }: MediaPlayerProps) {
+  startPlaying = false, onPlaying, onDismiss }: MediaPlayerProps) {
   const { messages } = useI18n();
   const text = messages.viewer.player;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
-  const snapshot = useMediaSnapshot(mediaRef, onFailed);
+  const snapshot = useMediaSnapshot(mediaRef, onFailed, onPlaying);
   useFocusWhenIdle(stageRef, focusOnMount);
   const [fullscreen, setFullscreen] = useState(false);
   const [idle, setIdle] = useState(false);

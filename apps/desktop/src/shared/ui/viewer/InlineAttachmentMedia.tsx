@@ -17,6 +17,7 @@ import { attachmentPresentation, inlineAttachmentKind, loadInlineAttachment, rel
   type InlineAttachmentResult } from "./inlineAttachmentPreview";
 import { InlineTextPreview } from "./InlineTextPreview";
 import type { ViewerSource } from "./previewContent";
+import { onStopAttachmentPlayback } from "./attachmentPlayback";
 import { useVisibleAttachment } from "./useVisibleAttachment";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { useAppearance } from "../../theme/useAppearance";
@@ -93,8 +94,11 @@ export interface InlineAttachmentBodyProps {
   preview: InlineAttachmentResult;
   /** A video's first frame, drawn from its local file; shown behind Play until it plays. */
   poster?: VideoPoster | null;
-  /** The reader pressed Play: the video is loading or plays. */
+  /** The reader pressed Play: the video is loading or loaded. */
   requested: boolean;
+  /** The video begins to play once it is loaded. */
+  startPlaying?: boolean;
+  onPlaying?(playing: boolean): void;
   /** Play is possible: the file is here, or it may be fetched. */
   playable: boolean;
   onPlay(): void;
@@ -111,8 +115,8 @@ export interface InlineAttachmentBodyProps {
  * loading and decoding, with the file's band over it. A picture opens the viewer when pressed; a
  * video shows a Play button until it plays in place with the app's own controls.
  */
-export function InlineAttachmentBody({ source, kind, preview, poster, requested, playable, onPlay, onFailed, onOpen,
-  onMeasured, band }: InlineAttachmentBodyProps) {
+export function InlineAttachmentBody({ source, kind, preview, poster, requested, startPlaying, playable, onPlay, onPlaying, onFailed,
+  onOpen, onMeasured, band }: InlineAttachmentBodyProps) {
   const { messages } = useI18n();
   const ready = preview !== null;
   return (
@@ -139,7 +143,7 @@ export function InlineAttachmentBody({ source, kind, preview, poster, requested,
       ))}
       {kind === "video" && (ready ? (
         <MediaPlayer kind="video" url={preview.url} fileName={source.fileName} onFailed={onFailed}
-          filled={false} onFill={onOpen} focusOnMount={false} startPlaying={requested} />
+          filled={false} onFill={onOpen} focusOnMount={false} startPlaying={startPlaying} onPlaying={onPlaying} />
       ) : (
         <div data-scope="inline-attachment" data-part="placeholder"
           className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-placeholder"
@@ -236,8 +240,16 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
   const audio = useRef<HTMLAudioElement>(null);
   const observed = useRef(false);
   const retryKey = `${identity}:${available ? 1 : 0}`;
-  const visible = useVisibleAttachment(root, observed, retryKey);
   const [requested, setRequested] = useState(false);
+  // Whether the clip plays, or begins to once its bytes are in: one press of Play, until it pauses,
+  // ends, leaves view or the app locks. Bytes that load again go on only with a clip that plays.
+  const playing = useRef(false);
+  const release = () => {
+    playing.current = false;
+    setRequested(false);
+  };
+  const visible = useVisibleAttachment(root, observed, retryKey, release);
+  useEffect(() => onStopAttachmentPlayback(release), []);
   const [preview, setPreview] = useState<InlineAttachmentResult>(null);
   // A transfer may settle before the channel publishes its new availability.
   // Keep that result for this descriptor only. Never cache a remote refusal as bad bytes.
@@ -250,7 +262,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
   const retry = useRef({ key: "", index: 0 });
   if (retry.current.key !== retryKey) retry.current = { key: retryKey, index: 0 };
   useLayoutEffect(() => {
-    setRequested(false);
+    release();
     setPreview(null);
   }, [identity]);
   const facts = useRef({ source, available, downloadable, download, thumbnail });
@@ -281,7 +293,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
   if (seenAvailable !== available) {
     setSeenAvailable(available);
     setPreview(null);
-    if (!available) setRequested(false);
+    if (!available) release();
   }
   const [seenIdentity, setSeenIdentity] = useState(identity);
   if (seenIdentity !== identity) {
@@ -399,13 +411,16 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
 
   const shown = visible && observed.current ? preview : null;
   const audioUrl = shown?.kind === "audio" ? shown.url : undefined;
-  const sound = useMediaSnapshot(audio, () => fail());
+  const audioUrlNow = useRef(audioUrl);
+  audioUrlNow.current = audioUrl;
+  // A pill that gave its bytes up pauses too: only a pause of loaded bytes is the reader's.
+  const sound = useMediaSnapshot(audio, () => fail(), (now) => { if (audioUrlNow.current !== undefined) playing.current = now; });
   // The reader pressed Play before the bytes were in: the pill plays them once they are.
   // Scrolled away, the pill gives its bytes up and stops.
   useEffect(() => {
     if (audioUrl === undefined) audio.current?.pause();
-    else if (requested) void audio.current?.play().catch(() => undefined);
-  }, [audioUrl, requested]);
+    else if (playing.current) void audio.current?.play().catch(() => undefined);
+  }, [audioUrl]);
 
   function fail() {
     network.failed = true;
@@ -416,8 +431,10 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
 
   /** Inside the budget the file plays here; past it the viewer plays it, once it is on this device. */
   function play() {
-    if (kind !== null) setRequested(true);
-    else if (available) onOpen();
+    if (kind !== null) {
+      playing.current = true;
+      setRequested(true);
+    } else if (available) onOpen();
     else if (downloadable) void download("manual", attachmentMetadataSnapshot(source));
   }
 
@@ -484,6 +501,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
       className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-root"
     >
       <InlineAttachmentBody source={source} kind={presentation} preview={shown} poster={failed ? null : shownPoster} requested={requested}
+        startPlaying={playing.current} onPlaying={(now) => { playing.current = now; }}
         playable={playable && !failed} onPlay={play} onFailed={fail} onOpen={onOpen} onMeasured={measured}
         band={children({ variant: "band" })} />
     </div>

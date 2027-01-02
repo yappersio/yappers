@@ -20,6 +20,18 @@ export interface OtherViewProps {
   onSave?(): void;
   /** Reading the preview failed in a way another try may fix. */
   onRetry?(): void;
+  /** The file's own transfer actions, while it is not on this device. */
+  transfer?: Pick<ViewerTransfer, "download" | "cancel">;
+}
+
+/** A file that is not on this device yet: how it stands, and what the reader may do about it. */
+export interface ViewerTransfer {
+  message: string;
+  tone: "neutral" | "danger";
+  /** Downloads the file, or tries again. */
+  download?: { label: string; onPress(): void };
+  /** Stops the download, or the wait for a device that has the file. */
+  cancel?: { label: string; onPress(): void };
 }
 
 /**
@@ -38,6 +50,7 @@ export function OtherView({
   saving,
   onSave,
   onRetry,
+  transfer,
 }: OtherViewProps) {
   const { messages } = useI18n();
   const text = messages.viewer;
@@ -89,6 +102,14 @@ export function OtherView({
         {onRetry !== undefined && (
           <HubButton variant="secondary" onClick={onRetry}>
             {text.retry}
+          </HubButton>
+        )}
+        {transfer?.cancel !== undefined && (
+          <HubButton variant="secondary" onClick={transfer.cancel.onPress}>{transfer.cancel.label}</HubButton>
+        )}
+        {transfer?.download !== undefined && (
+          <HubButton variant="primary" icon={<Download aria-hidden="true" />} onClick={transfer.download.onPress}>
+            {transfer.download.label}
           </HubButton>
         )}
       </span>

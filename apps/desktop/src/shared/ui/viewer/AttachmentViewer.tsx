@@ -25,7 +25,7 @@ import { CodeView, canColour } from "./CodeView";
 import { FileNameText } from "./FileNameText";
 import { ImageView } from "./ImageView";
 import { MediaPlayer } from "./MediaPlayer";
-import { OtherView } from "./OtherView";
+import { OtherView, type ViewerTransfer } from "./OtherView";
 import { TextView } from "./TextView";
 import { TEXT_PREVIEW_MAX_BYTES, type PreviewContent, type ViewerSource } from "./previewContent";
 import { useAttachmentPreview, type PreviewState } from "./useAttachmentPreview";
@@ -60,6 +60,8 @@ export interface AttachmentViewerProps {
   menu?(): HubMenuEntry[];
   /** The picture is one of a message's grid: steps to its neighbours (Arrow keys too). */
   gallery?: { onPrevious?(): void; onNext?(): void };
+  /** Set while the file is not on this device; its preview loads once this is gone. */
+  transfer?: ViewerTransfer;
 }
 
 export interface ViewerBodyProps {
@@ -77,6 +79,7 @@ export interface ViewerBodyProps {
   onSave?(): void;
   onRetry(): void;
   onDismiss?(): void;
+  transfer?: ViewerTransfer;
 }
 
 /** The window's content for the state of the preview. */
@@ -92,6 +95,7 @@ export function ViewerBody({
   onSave,
   onRetry,
   onDismiss,
+  transfer,
 }: ViewerBodyProps): ReactElement {
   const { localeTag, messages } = useI18n();
   const text = messages.viewer;
@@ -111,8 +115,11 @@ export function ViewerBody({
       saving={saving}
       onSave={onSave}
       onRetry={retry ? onRetry : undefined}
+      transfer={transfer}
     />
   );
+
+  if (transfer !== undefined) return card(transfer.message, transfer.tone, false);
 
   if (state.status === "loading") {
     return (
@@ -260,6 +267,7 @@ export function AttachmentViewer({
   received = true,
   menu,
   gallery,
+  transfer,
 }: AttachmentViewerProps) {
   const { localeTag, messages, locale } = useI18n();
   const confirm = useConfirm();
@@ -270,7 +278,7 @@ export function AttachmentViewer({
   );
   const [attempt, setAttempt] = useState(0);
   const { reduced } = useAppearance();
-  const state = useAttachmentPreview(source, open, attempt, reduced.motion);
+  const state = useAttachmentPreview(source, open && transfer === undefined, attempt, reduced.motion);
   const info = viewerFileInfo(source, state);
   const [undecodable, setUndecodable] = useState(false);
   const [filled, setFilled] = useState(false);
@@ -358,7 +366,7 @@ export function AttachmentViewer({
   const size = formatBytes(source.sizeBytes, localeTag, messages.common.units);
   const safety = state.status === "loading" ? null : state.safety ?? null;
   const dangerous = inspectedAttachmentDangerous(source.fileName, safety);
-  const saveable = !(state.status === "failed" && state.failure === "not_downloaded");
+  const saveable = transfer === undefined && !(state.status === "failed" && state.failure === "not_downloaded");
   const line =
     note !== null
       ? note.text
@@ -427,6 +435,7 @@ export function AttachmentViewer({
           onFill={setFilled}
           onDismiss={isMobileRuntime() ? onClose : undefined}
           onSave={onSave === undefined ? undefined : () => void save()}
+          transfer={transfer}
           onRetry={() => {
             setUndecodable(false);
             setAttempt((count) => count + 1);

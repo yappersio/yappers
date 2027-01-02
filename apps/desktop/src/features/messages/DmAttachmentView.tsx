@@ -25,6 +25,7 @@ import { AttachmentSafetyNotice } from "../../shared/ui/viewer/AttachmentSafetyN
 import { AttachmentViewer, type ViewerSaveResult } from "../../shared/ui/viewer/AttachmentViewer";
 import type { ViewerSource } from "../../shared/ui/viewer/previewContent";
 import { InlineAttachmentMedia } from "../../shared/ui/viewer/InlineAttachmentMedia";
+import type { ViewerTransfer } from "../../shared/ui/viewer/OtherView";
 import { useAttachmentGridTile, useRegisterGridOpen } from "../../shared/ui/viewer/AttachmentGrid";
 import { useAttachmentMenu } from "../../shared/ui/viewer/attachmentMenuEntries";
 import { useAttachmentFileMenu } from "../../shared/ui/viewer/useAttachmentFileMenu";
@@ -287,6 +288,7 @@ export function DmAttachmentView({
       break;
   }
 
+  const waitingLine = dmWaitingLine(peerName, received, messages.downloads);
   // The size, then the status: on this device, or the share done and the speed while it downloads
   // ("Downloading" until the Downloads menu reports them), or whom it waits for.
   const meta = [
@@ -295,11 +297,24 @@ export function DmAttachmentView({
     running !== undefined ? downloadRunningLine(running, localeTag, messages.common.units, messages.downloads)
       : shown.state === "downloading" ? text.downloading : "",
     shown.state !== "waiting" ? ""
-      : retried === null ? dmWaitingLine(peerName, received, messages.downloads)
+      : retried === null ? waitingLine
         : messages.downloads.percent(formatNumber(Math.floor(retried * 100), localeTag, 0)),
   ]
     .filter((part) => part.length > 0)
     .join(" \u{b7} ");
+
+  // What the viewer says and offers while the file is not here: a picture past the grid's tiles has
+  // no card of its own to press.
+  const line = note ?? dmAttachmentNote(shown, text);
+  const transfer: ViewerTransfer | undefined = shown.state === "available" ? undefined : {
+    message: line?.text ?? (shown.state === "downloading" ? text.downloading
+      : shown.state === "waiting" ? waitingLine : messages.viewer.failures.notDownloaded),
+    tone: line?.tone ?? "neutral",
+    download: shown.state === "downloading" || (shown.state === "failed" && !retryable) ? undefined
+      : { label: shown.state === "not_downloaded" ? text.download : text.retryDownload, onPress: download },
+    cancel: shown.state === "downloading" || shown.state === "waiting"
+      ? { label: text.cancelDownload, onPress: () => void cancelDownload() } : undefined,
+  };
 
   return (
     <InlineAttachmentMedia identity={`${accountId}:${peerAccountId}:${deliveryId}:${attachment.contentId}`}
@@ -361,7 +376,7 @@ export function DmAttachmentView({
         state={dmAttachmentCardState(shown.state, retryable)}
         action={action}
         progress={running === undefined ? retried : downloadFraction(running)}
-        message={note ?? dmAttachmentNote(shown, text)}
+        message={line}
         messageContent={<AttachmentSafetyNotice fileName={attachment.fileName} safety={safety} compact />}
       />
       {viewer !== "never" && (
@@ -375,6 +390,7 @@ export function DmAttachmentView({
             () => dmExportAttachment(peerAccountId, deliveryId, attachment.contentId, expected), expected, actionTarget.isCurrent, mime) : undefined}
           menu={fileMenu}
           gallery={gallery}
+          transfer={transfer}
           focusFallback={() => openRef.current}
         />
       )}

@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { registerShortcut } from "../../app/shell/shortcuts";
 import { layerStack, returnFocus } from "../../shared/ui/overlay/layerStack";
+import { stopAttachmentPlayback } from "../../shared/ui/viewer/attachmentPlayback";
 import { appLockStore, type AppLockPhase } from "./appLockStore";
 import { ACTIVITY_EVENTS, createIdleTimer } from "./idleTimer";
 import { runAnswerAfterUnlock } from "./lockedCalls";
@@ -53,6 +54,7 @@ export function useCoverApp(covered: boolean): void {
     opener.current = lastFocus.current;
     const uncover = coverApp(document);
     const stopGuarding = closeLayersWhileLocked(layerStack);
+    stopAttachmentPlayback();
     // Nothing of the app keeps focus behind the lock (the lock screen has it, when it can).
     if (isAppElement(document.activeElement)) document.activeElement.blur();
     return () => {

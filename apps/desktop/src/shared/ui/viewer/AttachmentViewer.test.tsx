@@ -63,6 +63,16 @@ describe("ViewerBody, by kind (the preview bridge mocked away: the content is ha
       expect(html).toContain("type or size does not match");
     }
   });
+  it("offers a file that is not here its download, a try again and a stop, and never Save", () => {
+    const press = { label: "Download", onPress: () => {} }, stop = { label: "Cancel download", onPress: () => {} };
+    const remote = body("a.png", "image/png", { status: "loading" }, { transfer: { message: "Not here yet", tone: "neutral", download: press } });
+    expect(remote).toContain("Not here yet");
+    expect(byRole(remote, "button", "Download")).not.toBeNull();
+    expect(byRole(remote, "button", "Save")).toBeNull();
+    const waiting = body("a.png", "image/png", { status: "loading" }, { transfer: { message: "Waiting", tone: "neutral", cancel: stop } });
+    expect(byRole(waiting, "button", "Cancel download")).not.toBeNull();
+    expect(byRole(waiting, "button", "Download")).toBeNull();
+  });
   it("shows a spinner with its name while the preview opens", () => {
     const html = body("a.txt", "text/plain", { status: "loading" });
     expect(byRole(html, "status", "Opening the preview\u{2026}")).not.toBeNull();

@@ -20,6 +20,7 @@ import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useAttachmentWaitCause } from "./attachmentWaitCause";
+import type { ViewerTransfer } from "../../shared/ui/viewer/OtherView";
 import { useAttachmentGridTile, useRegisterGridOpen } from "../../shared/ui/viewer/AttachmentGrid";
 import { attachmentSaveError, saveAttachmentSafely, type AttachmentActionTarget } from "../../shared/ui/viewer/attachmentActions";
 import { useAttachmentActionTarget, useAttachmentSafety } from "../../shared/ui/viewer/useAttachmentSafety";
@@ -395,6 +396,31 @@ export function ScopedMessageAttachmentView({
     .filter((part) => part.length > 0)
     .join(" \u00b7 ");
 
+  const waitingLine = waitReason === "" ? waitMessage : `${waitMessage} · ${waitReason}`;
+  // What the viewer says and offers while the file is not here: a picture past the grid's tiles has
+  // no card of its own to press.
+  function viewerTransfer(): ViewerTransfer | undefined {
+    if (held) return { message: text.attachmentNewcomerHeld, tone: "neutral" };
+    const cancel = { label: text.attachmentCancelWait, onPress: () => void cancelWait() };
+    switch (attachment.state) {
+      case "available":
+        return undefined;
+      case "not_downloaded":
+        if (running !== undefined) return { message: messages.dmFiles.downloading, tone: "neutral", cancel };
+        return { message: note?.text ?? messages.viewer.failures.notDownloaded, tone: note?.tone ?? "neutral",
+          download: { label: note === null ? text.attachmentDownload : text.attachmentRetry,
+            onPress: () => void download("manual", attachmentMetadataSnapshot(viewerSource)) } };
+      case "waiting":
+        return { message: waitingLine, tone: "neutral", cancel,
+          download: waitFacts.retryHelps && !waitRetrying && !retrying
+            ? { label: text.attachmentRetry, onPress: () => void retryWait() } : undefined };
+      case "pending":
+        return { message: text.attachmentPending, tone: "neutral" };
+      case "invalid":
+        return { message: text.attachmentUnavailable, tone: "danger" };
+    }
+  }
+
   return (
     <InlineAttachmentMedia identity={`${accountId}:${spaceId}:${channelId}:${createOperationId}:${attachment.originOperationId}`}
       automaticDownloadId={`space:${attachment.originOperationId}`}
@@ -451,7 +477,7 @@ export function ScopedMessageAttachmentView({
         action={action}
         progress={running === undefined ? null : downloadFraction(running)}
         message={held ? { tone: "neutral", text: text.attachmentNewcomerHeld }
-          : attachment.state === "waiting" ? { tone: "neutral", text: waitReason === "" ? waitMessage : `${waitMessage} · ${waitReason}` } : note}
+          : attachment.state === "waiting" ? { tone: "neutral", text: waitingLine } : note}
         messageContent={<AttachmentSafetyNotice fileName={attachment.fileName} safety={safety} compact />}
       />
       {viewer !== "never" && (
@@ -465,6 +491,7 @@ export function ScopedMessageAttachmentView({
             () => scopedExportAttachment(spaceId, channelId, createOperationId, attachment.originOperationId, expected), expected, actionTarget.isCurrent, mime) : undefined}
           menu={fileMenu}
           gallery={gallery}
+          transfer={viewerTransfer()}
           focusFallback={() => openRef.current}
         />
       )}
