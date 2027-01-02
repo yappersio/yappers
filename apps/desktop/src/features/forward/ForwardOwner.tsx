@@ -3,6 +3,8 @@
 // with a search above and a tick per chat, up to FORWARD_TARGET_LIMIT. Forward sends the message
 // to each ticked chat as the reader's own new message (`runForward`) and ends with one toast.
 // The chat the message comes from is not offered; nor is a locked chat while its session is shut.
+// The lock of the chat the message comes from ends the forward: the picker and its payload go, and
+// the chats not sent to yet are not sent to.
 
 import { Hash, Users } from "lucide-react";
 import { presentCommandError } from "../../i18n/commandErrors";
@@ -21,7 +23,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { useCanonicalStore, type CanonicalState } from "../../state/canonical/canonicalStore";
-import { chatLockHiddenFor, chatLockStore } from "../chatLock/chatLockStore";
+import { chatLockHiddenFor, useChatLockHides, useChatLockState } from "../chatLock/chatLockStore";
 import { useGroups } from "../groups/groupData";
 import { useGroupLabel } from "../groups/groupMembers";
 import {
@@ -37,7 +39,7 @@ import {
   type ForwardTarget,
 } from "./forwardModel";
 import { runForward } from "./forwardRun";
-import { forwardStore, type ForwardRequest } from "./forwardStore";
+import { forwardOriginKey, forwardStore, type ForwardRequest } from "./forwardStore";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 const selectContacts = (state: CanonicalState) =>
@@ -107,16 +109,21 @@ export function ForwardOwner() {
   const request = useStore(forwardStore, (state) => state.request);
   const account = useCanonicalStore(selectAccount);
   const [held, setHeld] = useState<{ request: ForwardRequest; key: number } | null>(null);
-  if (request !== null && held?.request !== request) setHeld({ request, key: (held?.key ?? 0) + 1 });
-  // A switch of account (or a lock that drops the account) closes the picker.
+  // Behind its chat's lock nothing of a request is kept, not even for the exit.
+  const source = request ?? held?.request ?? null;
+  const sourceHidden = useChatLockHides(source === null ? null : forwardOriginKey(source));
+  if (sourceHidden) {
+    if (held !== null) setHeld(null);
+  } else if (request !== null && held?.request !== request) setHeld({ request, key: (held?.key ?? 0) + 1 });
+  // A switch of account (or a lock that drops the account), and the source's lock, close the picker.
   useEffect(() => {
-    if (request !== null && request.accountId !== account) forwardStore.getState().close();
-  }, [account, request]);
-  if (held === null) return null;
+    if (request !== null && (request.accountId !== account || sourceHidden)) forwardStore.getState().close(request);
+  }, [account, request, sourceHidden]);
+  if (held === null || sourceHidden) return null;
   return (
     <ForwardDialog key={held.key} request={held.request}
       open={request === held.request && request.accountId === account}
-      onClose={() => forwardStore.getState().close()} />
+      onClose={() => forwardStore.getState().close(held.request)} />
   );
 }
 
@@ -127,15 +134,15 @@ function ForwardDialog({ request, open, onClose }: { request: ForwardRequest; op
   const { groups } = useGroups(request.accountId);
   const labelOf = useGroupLabel();
   const [query, setQuery] = useState("");
-  const [chosen, setChosen] = useState<ForwardTarget[]>([]);
+  const [ticks, setChosen] = useState<ForwardTarget[]>([]);
   const [limited, setLimited] = useState(false);
-  const [failures, setFailures] = useState<string[]>([]);
+  const [failures, setFailures] = useState<ReturnType<typeof failedForwards>>([]);
   const [sending, setSending] = useState(false);
   const groupIds = useMemo(() => new Set(groups.map((group) => group.groupId)), [groups]);
   const spaces = useSpaceTargets(open, groupIds, forwardNeedsAttach(request.payload));
 
+  const lock = useChatLockState();
   const targets = useMemo(() => {
-    const lock = chatLockStore.getState();
     const people: ForwardTarget[] = contacts
       .filter((contact) => contact.state === "accepted" && !chatLockHiddenFor(lock, `dm:${contact.accountId}`))
       .map((contact) => ({ kind: "dm", peerAccountId: contact.accountId, name: friendName(contact) }));
@@ -143,8 +150,11 @@ function ForwardDialog({ request, open, onClose }: { request: ForwardRequest; op
       .filter((group) => !group.archived && !group.locked && !chatLockHiddenFor(lock, `group:${group.groupId}`))
       .map((group) => ({ kind: "channel", spaceId: group.groupId, channelId: group.textChannelId, name: labelOf(group), spaceName: "", group: true }));
     return [...people, ...groupTargets, ...spaces.targets].filter((target) => !isSourceChat(target, request.origin));
-  }, [contacts, groups, labelOf, request.origin, spaces.targets]);
+  }, [contacts, groups, labelOf, lock, request.origin, spaces.targets]);
 
+  // A chat that locks while the picker is open leaves it: its row, its tick and its failure.
+  const reachable = (target: ForwardTarget) => !chatLockHiddenFor(lock, target.kind === "dm" ? `dm:${target.peerAccountId}` : `group:${target.spaceId}`);
+  const chosen = ticks.filter(reachable);
   const shown = searchTargets(targets, query);
   const sections = forwardSections(shown);
   const ticked = new Set(chosen.map(targetKey));
@@ -161,7 +171,7 @@ function ForwardDialog({ request, open, onClose }: { request: ForwardRequest; op
   const send = async () => {
     if (sending || chosen.length === 0) return;
     setSending(true);
-    const outcomes = await runForward(request.payload, chosen);
+    const outcomes = await runForward(request.payload, chosen, () => forwardStore.getState().request === request);
     const summary = forwardSummary(outcomes);
     toast.show({
       tone: summary.tone,
@@ -174,16 +184,17 @@ function ForwardDialog({ request, open, onClose }: { request: ForwardRequest; op
       setChosen(failed.map(({ target }) => target));
       setLimited(false);
       setQuery("");
-      setFailures(failed.map(({ target, errorCode }) => {
-        const reason = presentCommandError(locale, errorCode);
-        const name = target.kind === "channel" && !target.group ? copy.channel(target.name, target.spaceName) : target.name;
-        return reason.detailCode === null ? name + " · " + reason.message : name;
-      }));
+      setFailures(failed);
       return;
     }
     onClose();
   };
 
+  const failureLines = failures.filter(({ target }) => reachable(target)).map(({ target, errorCode }) => {
+    const reason = presentCommandError(locale, errorCode);
+    const name = target.kind === "channel" && !target.group ? copy.channel(target.name, target.spaceName) : target.name;
+    return reason.detailCode === null ? name + " · " + reason.message : name;
+  });
   const note = limited ? copy.limitReached(FORWARD_TARGET_LIMIT) : copy.chosen(chosen.length, FORWARD_TARGET_LIMIT);
   return (
     <HubDialog
@@ -256,7 +267,7 @@ function ForwardDialog({ request, open, onClose }: { request: ForwardRequest; op
             ))}
           </div>
         )}
-        {failures.length > 0 && <p role="alert">{copy.failed} {failures.join(", ")}</p>}
+        {failureLines.length > 0 && <p role="alert">{copy.failed} {failureLines.join(", ")}</p>}
         <p role="status" data-scope="forward-picker" data-part="note" data-tone={limited ? "warning" : "neutral"} data-type="caption"
           className="hub-has-scope hub-scope-forward-picker hub-has-part hub-part-note">
           {note}

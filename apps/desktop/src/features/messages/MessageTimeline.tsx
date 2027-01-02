@@ -1048,7 +1048,8 @@ const DirectMessageRow = memo(function DirectMessageRow({
     special: message.poll != null || gifCard !== undefined || (app !== undefined && app !== null)
       || message.attachments.some((file) => file.fileName.toLowerCase().endsWith(".xdc")),
     text: message.text,
-    files: message.attachments.map((file): ForwardFile => ({ kind: "dm", peerAccountId: message.peerAccountId,
+    // A video's poster and a link preview's picture are made by the app, not the message's own files.
+    files: message.attachments.filter((_, index) => !posters.isPoster(index) && index !== message.linkPreview?.thumbnail).map((file): ForwardFile => ({ kind: "dm", peerAccountId: message.peerAccountId,
       deliveryId: message.deliveryId, contentId: file.contentId, fileName: file.fileName, mediaType: file.mediaType,
       plaintextBytes: file.plaintextBytes, available: file.state === "available" })),
     sticker: isSticker && message.sticker != null && message.attachments.length === 1

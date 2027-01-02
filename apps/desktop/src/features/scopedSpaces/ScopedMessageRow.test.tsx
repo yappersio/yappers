@@ -15,6 +15,7 @@ import type { SendStatus } from "../../state/sendQueue";
 import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
 import { SpaceReplyJumpProvider, type SpaceReplyJump } from "../messageBody/replyJump";
 
+import { forwardPayload } from "../forward/forwardModel";
 import {
   keyPendingInfoTip,
   pendingMessageRow,
@@ -31,6 +32,12 @@ vi.mock("../messageBody/linkPreviewsSettingsStore", async (original) => ({
   usePreviewsEnabled: () => true,
   usePreviewsAllowed: () => true,
 }));
+
+// What a row would forward, read as it builds its menu.
+vi.mock("../forward/forwardModel", async (original) => {
+  const real = await original<typeof import("../forward/forwardModel")>();
+  return { ...real, forwardPayload: vi.fn(real.forwardPayload) };
+});
 
 const SPACE_ID = "a".repeat(64);
 const CHANNEL_ID = "b".repeat(64);
@@ -629,6 +636,8 @@ describe("ScopedMessageRow text (test round 1, wave 4)", () => {
       expect(textContent(files!)).toContain("photo");
       expect(textContent(files!)).not.toContain("link-preview");
       expect(html.match(/aria-label="Preview link-preview\.jpg"/gu)).toHaveLength(1);
+      const payload = vi.mocked(forwardPayload).mock.results.at(-1)!.value as ReturnType<typeof forwardPayload>;
+      expect(payload?.files.map((entry) => entry.fileName)).toEqual(["photo.png"]);
     });
 
     it("lists an orphan picture of a dropped preview as a normal file, like any real file of that name", () => {
@@ -787,5 +796,17 @@ describe("a sticker row's fallback", () => {
     );
     expect(renderSticker.mock.calls[0]?.[1]).toBe(card);
     expect(content.kind === "available" ? content.embeds : null).toBe(card);
+  });
+});
+
+describe("forwarding a Space message with a video", () => {
+  it("leaves the video's poster out, and does not wait for it", () => {
+    const file = (id: string, fileName: string, mediaType: string, state: ScopedAvailableAttachment["state"]): ScopedAvailableAttachment =>
+      ({ originOperationId: id.repeat(64), fileName, mediaType, ciphertextBytes: 100, plaintextBytes: 90, state });
+    render({ message: message({ videoPosters: [{ video: 0, poster: 1 }], content: { kind: "available", text: "clip", attachments: [
+      file("1", "clip.mp4", "video/mp4", "available"), file("2", "poster.jpg", "image/jpeg", "pending"),
+      file("3", "beach.png", "image/png", "available")] } }) });
+    const payload = vi.mocked(forwardPayload).mock.results.at(-1)!.value as ReturnType<typeof forwardPayload>;
+    expect(payload?.files.map((entry) => entry.fileName)).toEqual(["clip.mp4", "beach.png"]);
   });
 });

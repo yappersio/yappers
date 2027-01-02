@@ -11,6 +11,7 @@ import { parseConversationPage } from "../../bridge/conversationDto";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, countRole, hasPart, parseMarkup, textContent, type MarkupNode } from "../../test/markup";
 
+import { forwardPayload } from "../forward/forwardModel";
 import { cancelOutcome } from "./DeliveryIndicator";
 import { MessageTimeline } from "./MessageTimeline";
 
@@ -21,6 +22,12 @@ vi.mock("../messageBody/linkPreviewsSettingsStore", async (original) => ({
   usePreviewsEnabled: () => true,
   usePreviewsAllowed: () => true,
 }));
+
+// What a row would forward, read as it builds its menu.
+vi.mock("../forward/forwardModel", async (original) => {
+  const real = await original<typeof import("../forward/forwardModel")>();
+  return { ...real, forwardPayload: vi.fn(real.forwardPayload) };
+});
 
 const ACCOUNT_ID = "a".repeat(64);
 const PEER_ACCOUNT_ID = "b".repeat(64);
@@ -351,6 +358,12 @@ describe("MessageTimeline embedded link previews", () => {
     expect(html.indexOf("photo.png")).toBeGreaterThan(thumbnailAt);
   });
 
+  it("forwards the message's own files without the preview's picture", () => {
+    render([fixture({ text: "read https://example.com/story", attachments: [photo, jpeg(1)], linkPreview: preview })]);
+    const payload = vi.mocked(forwardPayload).mock.results.at(-1)!.value as ReturnType<typeof forwardPayload>;
+    expect(payload?.files.map((file) => file.fileName)).toEqual(["photo.png"]);
+  });
+
   it("lists an orphan picture of a dropped preview as a normal file, like any real file of that name", () => {
     // MEDIA-M2 part A: no hiding rule; an undownloaded preview picture is just a file.
     const html = render([fixture({ text: "an edit removed the link", attachments: [jpeg(1)] })]);
@@ -398,6 +411,12 @@ describe("MessageTimeline sender-made video posters", () => {
     const html = render([fixture({ text: "my clip", attachments: [video, poster], videoPosters: [{ video: 0, poster: 1 }] })]);
     expect(html).toContain("clip.mp4");
     expect(html).not.toContain("poster.jpg");
+  });
+
+  it("forwards the video without its poster, which needs no download either", () => {
+    render([fixture({ text: "my clip", attachments: [video, { ...poster, state: "not_downloaded" }], videoPosters: [{ video: 0, poster: 1 }] })]);
+    const payload = vi.mocked(forwardPayload).mock.results.at(-1)!.value as ReturnType<typeof forwardPayload>;
+    expect(payload?.files.map((file) => [file.fileName, file.available])).toEqual([["clip.mp4", true]]);
   });
 
   it("lists the poster as an ordinary file when the message names no pair, or a bad one", () => {

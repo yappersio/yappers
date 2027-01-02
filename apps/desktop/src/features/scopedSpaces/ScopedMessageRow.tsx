@@ -542,12 +542,14 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
     menuItems.push({ id: "copy", label: text.copyText, icon: <Copy aria-hidden="true" />, onSelect: copyText });
   }
   // Forward (Telegram-like): text, files and stickers; polls, mini apps, GIFs and bot cards stay.
+  // A video's poster and a link preview's picture are made by the app, not the message's own files.
+  const ownFiles = attachments.filter((_, index) => !posters.isPoster(index) && index !== message.linkPreview?.thumbnail);
   const forwarded = pendingId === null && message.content.kind === "available" ? forwardPayload({
-    readable: message.content.attachments.every((file) => file.state !== "pending" && file.state !== "invalid"),
+    readable: ownFiles.every((file) => file.state !== "pending" && file.state !== "invalid"),
     special: message.poll != null || carriesBundle || message.content.gif != null || message.content.gifInvalid === true
       || message.botCommand !== undefined || message.botRich !== undefined,
     text: message.content.text,
-    files: message.content.attachments.map((file): ForwardFile => ({ kind: "space", spaceId, channelId,
+    files: ownFiles.map((file): ForwardFile => ({ kind: "space", spaceId, channelId,
       createOperationId: message.createOperationId, originOperationId: file.originOperationId, fileName: file.fileName,
       mediaType: file.mediaType, plaintextBytes: file.plaintextBytes, available: file.state === "available" })),
     sticker: message.content.sticker == null || message.content.attachments.length !== 1 ? null
