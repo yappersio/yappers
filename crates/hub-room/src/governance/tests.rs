@@ -15275,6 +15275,58 @@ fn an_app_pin_needs_install_app_and_the_owners_reach_includes_it() {
     );
 }
 
+/// A later pin of an epoch changes the bundle alone: the state the epoch started from stays the
+/// one its first pin named, with that pin as its author, and a new epoch starts anew. Two
+/// members who open an epoch at once give it the carry of the pin that became current.
+#[test]
+fn an_epoch_keeps_the_carry_of_the_pin_that_opened_it() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 234, RoomPermissions::NONE);
+    let (channel, creation) = story.create_channel_of_type(0, RoomChannelType::APP, "app");
+    let carry = |n: u8| hub_core::webxdc_records::AppCarry {
+        message: RoomOperationId::from_bytes([n; 32]),
+        hash: [n; 32],
+        size: 10,
+    };
+    let carried = |bundle: u8, epoch: u32, n: u8| {
+        let mut pin = app_pin(bundle, epoch, 1_000);
+        pin.ext.carry = Some(carry(n));
+        pin
+    };
+    let origin = |story: &Story<'_>| {
+        evaluate(&story.inputs())
+            .current_state()
+            .channel_app_carry(channel)
+    };
+    let first = story.set_channel_app(0, channel, app_pin(1, 1, 1_000), vec![creation]);
+    assert_eq!(origin(&story), None);
+    let compacted = story.set_channel_app(0, channel, carried(1, 2, 7), vec![first]);
+    let upgraded = story.set_channel_app(0, channel, app_pin(2, 2, 1_000), vec![compacted]);
+    let again = story.set_channel_app(0, channel, app_pin(3, 2, 1_000), vec![upgraded]);
+    assert_eq!(origin(&story), Some((compacted, carry(7))));
+    let reset = story.set_channel_app(0, channel, app_pin(3, 3, 1_000), vec![again]);
+    assert_eq!(origin(&story), None);
+
+    let one = story.set_channel_app(0, channel, carried(3, 4, 8), vec![reset]);
+    let other = story.set_channel_app(1, channel, carried(3, 4, 9), vec![reset]);
+    let current = |story: &Story<'_>| {
+        evaluate(&story.inputs())
+            .current_state()
+            .channel_app(channel)
+            .map(|(pin, _)| pin)
+            .unwrap()
+    };
+    let winner = current(&story);
+    let expected = origin(&story).expect("the epoch has a carry");
+    assert_eq!(expected.0, winner);
+    story.set_channel_app(0, channel, app_pin(4, 4, 1_000), vec![one, other]);
+    assert_eq!(
+        origin(&story),
+        Some(expected),
+        "an upgrade after both keeps it"
+    );
+}
+
 /// The pin is one latest-state row in the channel's checkpoint: the row
 /// carries its hash, size, epoch, name and icon flag, and adding it changes
 /// the state root without adding any per-record growth elsewhere.

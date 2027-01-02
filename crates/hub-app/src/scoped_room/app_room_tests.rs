@@ -81,6 +81,7 @@ fn pin_request(bytes: &[u8], published: &Published, reset_state: bool) -> Channe
         icon_hash: None,
         reset_state,
         carry: None,
+        replaces: None,
     }
 }
 
@@ -758,6 +759,62 @@ async fn a_carry_pin_starts_every_member_from_the_same_state() {
     assert_eq!(held[0], vec![(owner.account_id(), 0, true, state.to_vec())]);
 }
 
+/// A member who opens the room for the first time after a compaction and a later upgrade starts
+/// from the same carried state as one who was there, by the same author.
+#[tokio::test]
+async fn a_first_open_after_an_upgrade_starts_from_the_epochs_carried_state() {
+    let owner = TestAccount::create("yd-upcarry-owner").await;
+    let bob = TestAccount::create("yd-upcarry-bob").await;
+    let carol = TestAccount::create("yd-upcarry-carol").await;
+    let (room_id, channel_id) =
+        room_with_members_in(&owner, &[&bob, &carol], 1_000, RoomChannelType::APP);
+    let bytes = bundle_bytes(1);
+    let bundle = publish_bundle(&owner, room_id, channel_id, &bytes, 2_000).await;
+    pin(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_request(&bytes, &bundle, false),
+        2_100,
+    )
+    .unwrap();
+    let state = br#"{"board":[1,2,3]}"#;
+    let carried = compact(&owner, room_id, channel_id, (&bytes, &bundle), state, 2_300).await;
+    share_room(&owner, &bob, room_id, channel_id);
+    let bob_app = carried_app(&bob, room_id, channel_id, &carried).await;
+    let second = bundle_bytes(2);
+    let upgrade = publish_bundle(&owner, room_id, channel_id, &second, 3_000).await;
+    pin(
+        &owner,
+        room_id,
+        channel_id,
+        &pin_request(&second, &upgrade, false),
+        3_100,
+    )
+    .unwrap();
+    write(&bob, &bob_app, r#"{"after":1}"#, 3_200);
+    share_room(&bob, &owner, room_id, channel_id);
+    share_room(&owner, &bob, room_id, channel_id);
+    share_room(&owner, &carol, room_id, channel_id);
+
+    let carol_app = carried_app(&carol, room_id, channel_id, &carried).await;
+    let bob_app = room_app(&bob, room_id, channel_id);
+    assert_eq!(carol_app.instance, bob_app.instance);
+    assert_eq!(carol_app.bundle_hash, app_bundle_hash(&second));
+    bob.app
+        .scoped_rooms()
+        .sync_channel_app(&bob.device, &bob_app)
+        .unwrap();
+    assert_eq!(
+        held_updates(&carol, &carol_app),
+        held_updates(&bob, &bob_app)
+    );
+    assert_eq!(
+        held_updates(&carol, &carol_app)[0],
+        (owner.account_id(), 0, true, state.to_vec())
+    );
+}
+
 /// Compaction: an update signed in the old epoch, even after the state was exported, has no
 /// effect in the new one; a write in the new epoch reaches every member after the carry.
 #[tokio::test]
@@ -974,7 +1031,12 @@ async fn an_update_past_its_share_leaves_the_queue() {
         bob.app
             .store()
             .webxdc_state()
-            .take_lane_sequence(bob_app.account, &bob_app.instance, bob.device.device_id())
+            .take_lane_sequence(
+                bob_app.account,
+                &bob_app.instance,
+                bob.device.device_id(),
+                None,
+            )
             .unwrap();
     }
     write(&bob, &bob_app, r#"{"past":true}"#, 2_200);

@@ -53,8 +53,8 @@ use hub_core::governance_checkpoint::{CheckpointList, CheckpointSet};
 use super::{
     GovernanceAutoModPart, GovernanceAutoModVersion, GovernanceDenial, GovernanceJoinLink,
     GovernanceOwnershipOffer, GovernanceState, GovernanceWordFilterPart,
-    GovernanceWordFilterVersion, KeptRowsCommitment, LiveGrant, Member, SpaceRowKey, conflict_key,
-    current, current_app, effective_of,
+    GovernanceWordFilterVersion, KeptRowsCommitment, LiveGrant, Member, SpaceRowKey,
+    app_epoch_carry, conflict_key, current, current_app, effective_of,
 };
 use crate::{
     GrantLoss, GrantLosses, JoinGuardVersion, ModerationPrune, ModerationPurge, ModerationRecord,
@@ -1483,6 +1483,7 @@ impl Book {
             state.channels.set(channel, None);
             state.placements.set(channel, None);
             state.channel_apps.set(channel, None);
+            state.channel_app_carries.set(channel, None);
             state.forum_tags.set(channel, None);
             return;
         };
@@ -1564,13 +1565,16 @@ impl Book {
                 _ => None,
             },
         );
-        let app = current_app(ctx, field(ChannelField::App)).and_then(|node| {
-            match &graph.nodes[node].action {
-                Action::ChannelAppSet(app) => Some((graph.nodes[node].id(), app.clone())),
-                _ => None,
-            }
+        let app_node = current_app(ctx, field(ChannelField::App));
+        let app = app_node.and_then(|node| match &graph.nodes[node].action {
+            Action::ChannelAppSet(app) => Some((graph.nodes[node].id(), app.clone())),
+            _ => None,
         });
         state.channel_apps.set(channel, app);
+        let carry = app_node
+            .and_then(|node| app_epoch_carry(ctx, field(ChannelField::App), node))
+            .map(|(opened, carry)| (graph.nodes[opened].id(), carry));
+        state.channel_app_carries.set(channel, carry);
         let forum_tags = current(ctx, field(ChannelField::ForumTags), |action| {
             matches!(action, Action::ForumTagsSet(_))
         })
